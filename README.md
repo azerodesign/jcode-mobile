@@ -1,4 +1,4 @@
-# jcode-mobile v0.1.0 (MVP)
+# jcode-mobile v0.1.1 (MVP)
 
 Companion remote Android buat [jcode](https://github.com/1jehuang/jcode)
 (Rust coding agent harness). Pairing address+token, chat tugas streaming,
@@ -77,10 +77,18 @@ jcode-mobile/
 └── .github/workflows/       CI: cargo test + gradle assembleDebug
 ```
 
-UI Compose Material 3 dark, 5 tab: Beranda (status + sesi), Tugas
-(prompt + chip agent/model + riwayat lokal), Diff (approve/reject),
-Pairing (alamat server + kode pairing), Pengaturan (server + model
-default). Tanpa pairing, semua jalan sebagai demo lokal berlabel jelas.
+UI Compose Material 3 dark, 5 tab (pola remote-agent kayak opencode
+mobile): Beranda (hero status koneksi/agent + kartu sesi ber-chip status
+jalan/selesai/menunggu + timestamp relatif + empty state), Tugas (chat
+bubble user/agent, chip agent/model, kirim/stop jelas, indikator
+streaming + kursor berkedip, saran prompt, log bisa dilipat), Diff
+(warna tambah/hapus/hunk tegas + gutter tanda, ringkasan +n/−n,
+Approve/Reject besar berikon), Pairing (langkah 1-2-3, token bisa
+disembunyikan), Pengaturan (grup koneksi/default/tentang, hapus riwayat
+2 langkah). Ikon vektor sendiri (bukan emoji), transisi antar-tab
+fade+slide, dot status berdenyut pas agent kerja, badge titik di tab
+Diff/Tugas. Tanpa pairing, semua jalan sebagai demo lokal berlabel
+jelas (DEMO LOKAL / BELUM PAIRING).
 
 Kenapa Rust core belum masuk APK: VM tidak punya Android NDK dan target
 `aarch64-linux-android`, jadi `libjcode_mobile_core.so` tidak bisa
@@ -137,7 +145,7 @@ butuh langkah di atas; mock hanya membuktikan bentuk wire-nya.
 | Mock server + demo in-app | mock, dilabeli jelas |
 | Koneksi ke jcode asli | **belum diuji** — butuh VPS + relay (langkah di atas) |
 | Rust core di dalam APK (JNI) | **belum di-wire** — mirror Kotlin yang jalan |
-| APK | v0.1.0, Gradle assembleDebug via CI, debug signing |
+| APK | v0.1.1, Gradle assembleDebug via CI, debug signing |
 
 ## Kredit
 
