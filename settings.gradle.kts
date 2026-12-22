@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "JcodeMobile"
+rootProject.name = "jcode-mobile"
 include(":app")
