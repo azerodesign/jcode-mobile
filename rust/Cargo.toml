@@ -1,0 +1,18 @@
+[package]
+name = "jcode-mobile-core"
+version = "0.1.0"
+edition = "2021"
+description = "Protocol/diff core for jcode-mobile: jcode harness API v1 (NDJSON) client logic, TCP relay, mock server"
+license = "MIT"
+
+# Zero external dependencies on purpose: builds offline, tiny, auditable.
+# JSON is handled by the small parser in src/json.rs.
+
+[features]
+# Hand-written JNI exports (src/jni.rs). NOT wired into the APK yet:
+# needs Android NDK + aarch64-linux-android target (not installed in VM).
+jni = []
+
+[lib]
+name = "jcode_mobile_core"
+crate-type = ["rlib", "cdylib"]
