@@ -12,12 +12,28 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,14 +53,18 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,36 +77,50 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.animateContentSize
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /*
- * jcode-mobile v0.1.0 — companion remote buat jcode (1jehuang/jcode),
- * BUKAN IDE di HP. Kirim tugas, lihat status agent, review diff,
- * approve/reject/stop, riwayat sesi + tugas.
+ * jcode-mobile v0.1.1 — companion remote buat jcode (1jehuang/jcode),
+ * BUKAN IDE di HP. Daftar sesi di depan, status agent jelas, chat tugas
+ * streaming, review diff approve/reject (pola remote-agent kayak
+ * opencode mobile).
  *
  * Transport nyata: TCP NDJSON ke jcode-relay (rust/src/bin/jcode-relay.rs)
  * -> Unix socket jcode-api.sock -> harness API v1 jcode. jcode sendiri
  * nggak punya TCP/token pairing; relay itu adapter kita. Koneksi ke
  * daemon jcode asli BELUM terverifikasi (butuh relay jalan di mesin/VPS).
- * Tanpa pairing: mode demo lokal, selalu dilabeli DEMO LOKAL.
+ * Tanpa pairing: mode demo lokal, selalu dilabeli DEMO LOKAL / BELUM PAIRING.
  */
 
-private val Bg = Color(0xFF0A0A0A)
-private val Surface1 = Color(0xFF141414)
-private val Surface2 = Color(0xFF1C1C1C)
+private val Bg = Color(0xFF09090B)
+private val Surface1 = Color(0xFF111113)
+private val Surface2 = Color(0xFF17171A)
+private val Surface3 = Color(0xFF1F1F23)
+private val Border = Color(0xFF26262C)
 private val Fg = Color(0xFFF5F5F5)
-private val Muted = Color(0xFFA3A3A3)
+private val Muted = Color(0xFFA1A1AA)
+private val Faint = Color(0xFF71717A)
 private val Accent = Color(0xFF00E5FF)
 private val Purple = Color(0xFF723EC3)
+private val PurpleLight = Color(0xFF9D7BEB)
 private val Green = Color(0xFF4ADE80)
 private val Red = Color(0xFFF87171)
 private val Amber = Color(0xFFFBBF24)
@@ -139,6 +173,11 @@ class AppState(private val context: Context) {
     private var toolInputBuffer = StringBuilder()
     private val tracker = TurnTracker()
 
+    /** Agent lagi kerja (generating / tool / nunggu approve). */
+    val busy: Boolean
+        get() = agentStatus.contains("generating") || agentStatus.contains("tool") ||
+            agentStatus.contains("approve") || agentStatus.contains("berjalan")
+
     val client = JcodeClient(object : JcodeClient.Listener {
         override fun onConnectionChanged(ok: Boolean, message: String) {
             connected = ok
@@ -166,11 +205,12 @@ class AppState(private val context: Context) {
 
     private fun seedDemoSessions() {
         if (sessions.isNotEmpty()) return
+        val now = System.currentTimeMillis()
         sessions.addAll(
             listOf(
-                SessionInfo("demo-fox-001", "Contoh: perbaiki login", "idle", "~/proyek", null, false, false),
-                SessionInfo("demo-owl-002", "Contoh: refactor bot", "idle", "~/bot", null, false, false),
-                SessionInfo("demo-bear-003", "Contoh: eksperimen UI", "idle", "~/ui", null, false, false),
+                SessionInfo("demo-fox-001", "Contoh: perbaiki login", "idle", "~/proyek", now - 12 * 60_000, false, false),
+                SessionInfo("demo-owl-002", "Contoh: refactor bot", "idle", "~/bot", now - 3 * 3_600_000, false, false),
+                SessionInfo("demo-bear-003", "Contoh: eksperimen UI", "idle", "~/ui", now - 26 * 3_600_000, true, false),
             )
         )
     }
@@ -203,6 +243,7 @@ class AppState(private val context: Context) {
         connected = false
         demoMode = false
         connLabel = "Belum pairing"
+        sessions.clear()
         seedDemoSessions()
     }
 
@@ -283,6 +324,7 @@ class AppState(private val context: Context) {
         val perm = pendingPermission ?: return
         val taskId = pendingTaskId
         pendingPermission = null
+        pendingDiff = null
         if (connected) {
             client.permissionResponse(
                 perm.sessionId, perm.requestId,
@@ -346,7 +388,8 @@ class AppState(private val context: Context) {
                 val parsed = (0 until arr.length()).mapNotNull {
                     SessionInfo.fromJson(arr.optJSONObject(it) ?: JSONObject())
                 }
-                if (parsed.isNotEmpty()) {
+                // Server asli yang kosong = memang kosong (jangan tampilkan contoh).
+                if (parsed.isNotEmpty() || (connected && !demoMode)) {
                     sessions.clear()
                     sessions.addAll(parsed)
                 }
@@ -482,12 +525,25 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Fg, onPrimary = Bg,
-                    background = Bg, surface = Surface1,
+                    secondary = Accent, onSecondary = Bg,
+                    tertiary = PurpleLight, onTertiary = Bg,
+                    background = Bg, onBackground = Fg,
+                    surface = Surface1, onSurface = Fg,
+                    surfaceVariant = Surface3, onSurfaceVariant = Muted,
                     surfaceContainerLow = Surface2,
-                    onSurface = Fg, onSurfaceVariant = Muted,
-                )
+                    surfaceContainer = Surface2,
+                    surfaceContainerHigh = Surface3,
+                    outline = Border, outlineVariant = Border,
+                    error = Red, onError = Bg,
+                ),
+                shapes = Shapes(
+                    extraSmall = RoundedCornerShape(8.dp),
+                    small = RoundedCornerShape(12.dp),
+                    medium = RoundedCornerShape(16.dp),
+                    large = RoundedCornerShape(20.dp),
+                ),
             ) {
-                Surface(Modifier.fillMaxSize()) { App() }
+                Surface(Modifier.fillMaxSize(), color = Bg) { App() }
             }
         }
     }
@@ -500,33 +556,153 @@ private fun App() {
     Scaffold(
         containerColor = Bg,
         bottomBar = {
-            NavigationBar(containerColor = Surface1) {
-                for (s in Screen.entries) {
-                    NavigationBarItem(
-                        selected = state.screen == s,
-                        onClick = { state.screen = s },
-                        icon = {
-                            Icon(
-                                painterResource(s.icon), contentDescription = s.label,
-                                modifier = Modifier.size(22.dp),
-                                tint = if (state.screen == s) Accent else Muted,
-                            )
-                        },
-                        label = { Text(s.label, fontSize = 11.sp) },
-                    )
+            Column {
+                HorizontalDivider(color = Border)
+                NavigationBar(containerColor = Surface1, tonalElevation = 0.dp) {
+                    for (s in Screen.entries) {
+                        val selected = state.screen == s
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { state.screen = s },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Accent,
+                                selectedTextColor = Fg,
+                                unselectedIconColor = Faint,
+                                unselectedTextColor = Faint,
+                                indicatorColor = Accent.copy(alpha = 0.14f),
+                            ),
+                            icon = {
+                                Box {
+                                    Icon(
+                                        painterResource(s.icon), contentDescription = s.label,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    val showDot = (s == Screen.DIFF && state.pendingPermission != null) ||
+                                        (s == Screen.TASK && state.busy)
+                                    if (showDot) {
+                                        Box(
+                                            Modifier.align(Alignment.TopEnd).size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (s == Screen.DIFF) Amber else Accent)
+                                        )
+                                    }
+                                }
+                            },
+                            label = {
+                                Text(
+                                    s.label, fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         },
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
-            when (state.screen) {
-                Screen.HOME -> HomeScreen(state)
-                Screen.TASK -> TaskScreen(state)
-                Screen.DIFF -> DiffScreen(state)
-                Screen.PAIRING -> PairingScreen(state)
-                Screen.SETTINGS -> SettingsScreen(state)
+            AnimatedContent(
+                targetState = state.screen,
+                transitionSpec = {
+                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 8 * dir }) togetherWith
+                        (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -it / 8 * dir })
+                },
+                label = "screen",
+            ) { screen ->
+                when (screen) {
+                    Screen.HOME -> HomeScreen(state)
+                    Screen.TASK -> TaskScreen(state)
+                    Screen.DIFF -> DiffScreen(state)
+                    Screen.PAIRING -> PairingScreen(state)
+                    Screen.SETTINGS -> SettingsScreen(state)
+                }
             }
         }
+    }
+}
+
+// ---- komponen kecil ---------------------------------------------------------
+
+private fun statusColor(status: String): Color = when {
+    status.contains("selesai") || status == "idle" || status.contains("siap") -> Green
+    status.contains("approve") || status.contains("menunggu") || status.contains("waiting") -> Amber
+    status.contains("berjalan") || status.contains("generating") ||
+        status.contains("running") || status.contains("tool") -> Accent
+    status.contains("tolak") || status.contains("gagal") ||
+        status.contains("henti") || status.contains("error") -> Red
+    else -> Muted
+}
+
+private fun statusLabel(status: String): String = when (status.lowercase()) {
+    "idle" -> "siap"
+    "generating", "generating…" -> "jalan…"
+    "running" -> "jalan"
+    "waiting", "waiting_permission" -> "menunggu"
+    "done", "completed" -> "selesai"
+    "unknown" -> "?"
+    else -> status
+}
+
+private fun isBusyStatus(status: String): Boolean =
+    status.contains("generating") || status.contains("running") ||
+        status.contains("tool") || status.contains("berjalan")
+
+private fun relativeTime(ms: Long?): String {
+    if (ms == null || ms <= 0) return ""
+    val diff = System.currentTimeMillis() - ms
+    return when {
+        diff < 60_000 -> "baru aja"
+        diff < 3_600_000 -> "${diff / 60_000} mnt lalu"
+        diff < 86_400_000 -> "${diff / 3_600_000} jam lalu"
+        diff < 172_800_000 -> "kemarin"
+        diff < 7 * 86_400_000L -> "${diff / 86_400_000} hari lalu"
+        else -> SimpleDateFormat("d MMM, HH:mm", Locale("id", "ID")).format(Date(ms))
+    }
+}
+
+@Composable
+private fun PulsingDot(color: Color, pulsing: Boolean, size: Int = 9) {
+    val transition = rememberInfiniteTransition(label = "dot")
+    val alpha by transition.animateFloat(
+        initialValue = 0.3f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(650, easing = LinearEasing), RepeatMode.Reverse,
+        ),
+        label = "dotAlpha",
+    )
+    val animatedColor by animateColorAsState(color, tween(300), label = "dotColor")
+    Box(
+        Modifier.size(size.dp).clip(CircleShape)
+            .alpha(if (pulsing) alpha else 1f)
+            .background(animatedColor)
+    )
+}
+
+@Composable
+private fun StatusChip(label: String, color: Color, pulsing: Boolean = false) {
+    Row(
+        Modifier.clip(RoundedCornerShape(999.dp))
+            .background(color.copy(alpha = 0.13f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        PulsingDot(color, pulsing, size = 7)
+        Text(label, fontSize = 11.sp, color = color, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun TagChip(text: String, color: Color, mono: Boolean = false) {
+    Box(
+        Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.13f))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text, fontSize = 11.sp, color = color, fontWeight = FontWeight.SemiBold,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+        )
     }
 }
 
@@ -535,182 +711,452 @@ private fun Header(state: AppState, title: String, sub: String) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "jcode", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold,
+                "jcode", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
                 fontFamily = FontFamily.Monospace, color = Fg,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(7.dp))
             Box(
                 Modifier.clip(RoundedCornerShape(8.dp)).background(Purple)
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) { Text("mobile", fontSize = 11.sp, color = Fg, fontWeight = FontWeight.Bold) }
-            if (state.demoMode || !state.connected) {
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier.clip(RoundedCornerShape(8.dp)).background(Amber)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        if (state.demoMode) "DEMO LOKAL" else "BELUM PAIRING",
-                        fontSize = 11.sp, color = Bg, fontWeight = FontWeight.Bold,
-                    )
-                }
+            Spacer(Modifier.width(7.dp))
+            when {
+                state.demoMode -> TagChip("DEMO LOKAL", Amber)
+                !state.connected -> TagChip("BELUM PAIRING", Amber)
+                else -> StatusChip("terhubung", Green, pulsing = state.busy)
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Fg)
+        Spacer(Modifier.height(10.dp))
+        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Fg)
         Text(sub, fontSize = 13.sp, color = Muted)
     }
 }
 
 @Composable
-private fun Panel(content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Surface2),
-    ) { Column(Modifier.padding(16.dp)) { content() } }
+private fun Panel(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val colors = CardDefaults.cardColors(containerColor = Surface2)
+    val border = BorderStroke(1.dp, Border)
+    if (onClick != null) {
+        Card(
+            onClick = onClick, modifier = modifier.fillMaxWidth(),
+            shape = shape, colors = colors, border = border,
+        ) { Column(Modifier.padding(14.dp)) { content() } }
+    } else {
+        Card(
+            modifier = modifier.fillMaxWidth(),
+            shape = shape, colors = colors, border = border,
+        ) { Column(Modifier.padding(14.dp)) { content() } }
+    }
 }
 
 @Composable
-private fun StatusDot(color: Color) {
-    Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+private fun SectionHeader(title: String, count: Int? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontWeight = FontWeight.Bold, color = Fg, fontSize = 15.sp)
+        if (count != null) {
+            Spacer(Modifier.width(8.dp))
+            TagChip(count.toString(), Muted)
+        }
+    }
 }
 
-private fun statusColor(status: String): Color = when {
-    status.contains("selesai") -> Green
-    status.contains("approve") -> Amber
-    status.contains("berjalan") || status.contains("generating") -> Accent
-    status.contains("tolak") || status.contains("gagal") || status.contains("henti") -> Red
-    else -> Muted
+@Composable
+private fun EmptyState(
+    icon: Int, title: String, sub: String,
+    actionLabel: String? = null, onAction: (() -> Unit)? = null,
+) {
+    Panel {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier.size(52.dp).clip(CircleShape).background(Surface3),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(icon), contentDescription = null,
+                    modifier = Modifier.size(26.dp), tint = Muted,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(title, fontWeight = FontWeight.Bold, color = Fg, fontSize = 15.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(sub, fontSize = 13.sp, color = Muted)
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onAction) { Text(actionLabel) }
+            }
+        }
+    }
 }
+
+@Composable
+private fun SmallIcon(icon: Int, tint: Color, size: Int = 18) {
+    Icon(
+        painterResource(icon), contentDescription = null,
+        modifier = Modifier.size(size.dp), tint = tint,
+    )
+}
+
+// ---- Beranda ----------------------------------------------------------------
 
 @Composable
 private fun HomeScreen(state: AppState) {
     LazyColumn(
-        Modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item { Header(state, "Beranda", "Remote buat agent jcode — bukan IDE di HP.") }
         item {
-            Header(state, "Beranda", "Remote buat agent jcode — bukan IDE di HP.")
-        }
-        item {
-            Panel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(if (state.connected) Green else Red)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(state.connLabel, fontWeight = FontWeight.Bold, color = Fg)
-                        Text(
-                            "Status agent: ${state.agentStatus}" +
-                                if (state.attachedTitle.isNotEmpty()) " · ${state.attachedTitle}" else "",
-                            fontSize = 13.sp, color = Muted,
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = Surface2),
+                border = BorderStroke(1.dp, Border),
+            ) {
+                Box(
+                    Modifier.background(
+                        Brush.linearGradient(
+                            listOf(
+                                Purple.copy(alpha = 0.38f),
+                                Surface2,
+                                Accent.copy(alpha = 0.10f),
+                            )
                         )
+                    )
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PulsingDot(
+                                if (state.connected) Green else Red,
+                                pulsing = state.busy, size = 11,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    state.connLabel, fontWeight = FontWeight.Bold,
+                                    color = Fg, fontSize = 16.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    when {
+                                        state.connected && !state.demoMode ->
+                                            "Agent di mesin lu, dikontrol dari sini."
+                                        state.demoMode ->
+                                            "Mock in-app — bukan agent asli."
+                                        else ->
+                                            "Pairing dulu, atau coba demo lokalnya."
+                                    },
+                                    fontSize = 12.sp, color = Muted,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusChip(
+                                "agent: ${statusLabel(state.agentStatus)}",
+                                statusColor(state.agentStatus), pulsing = state.busy,
+                            )
+                            if (state.attachedTitle.isNotEmpty()) {
+                                TagChip("sesi: ${state.attachedTitle}", Accent)
+                            }
+                            TagChip("${state.sessions.size} sesi", Muted)
+                            TagChip("${state.tasks.size} tugas", Muted)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { state.screen = Screen.TASK },
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                SmallIcon(R.drawable.ic_bolt, Bg)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Tugas baru", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { state.screen = Screen.PAIRING },
+                                modifier = Modifier.weight(1f).height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Border),
+                            ) {
+                                SmallIcon(R.drawable.ic_link, Fg)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.connected) "Koneksi" else "Pairing")
+                            }
+                        }
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { state.screen = Screen.TASK }, modifier = Modifier.weight(1f)) {
-                        Text("Tugas baru")
-                    }
-                    OutlinedButton(
-                        onClick = { state.screen = Screen.PAIRING },
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (state.connected) "Koneksi" else "Pairing") }
-                }
-                if (state.pendingPermission != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { state.screen = Screen.DIFF },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Bg),
-                    ) { Text("Ada diff nunggu approve — review") }
                 }
             }
         }
         item {
-            Text(
-                if (state.connected) "Sesi" else "Sesi contoh (demo lokal)",
-                fontWeight = FontWeight.Bold, color = Fg, fontSize = 16.sp,
+            AnimatedVisibility(visible = state.pendingPermission != null) {
+                Card(
+                    onClick = { state.screen = Screen.DIFF },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Amber.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, Amber.copy(alpha = 0.5f)),
+                ) {
+                    Row(
+                        Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PulsingDot(Amber, pulsing = true, size = 10)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Ada diff nunggu approve", fontWeight = FontWeight.Bold,
+                                color = Amber, fontSize = 14.sp,
+                            )
+                            Text(
+                                state.pendingPermission?.description ?: "",
+                                fontSize = 12.sp, color = Muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        SmallIcon(R.drawable.ic_chevron, Amber, 20)
+                    }
+                }
+            }
+        }
+        item {
+            SectionHeader(
+                if (state.connected && !state.demoMode) "Sesi" else "Sesi contoh (demo lokal)",
+                state.sessions.size,
             )
         }
-        items(state.sessions) { s ->
-            Panel {
-                Row(
-                    Modifier.fillMaxWidth().clickable { state.openSession(s) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StatusDot(statusColor(s.status))
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(s.displayTitle(), fontWeight = FontWeight.SemiBold, color = Fg)
-                        Text(
-                            "${s.status}${s.workingDir?.let { " · $it" } ?: ""}",
-                            fontSize = 12.sp, color = Muted, fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    Text("buka", color = Accent, fontSize = 13.sp)
-                }
+        if (state.sessions.isEmpty()) {
+            item {
+                EmptyState(
+                    R.drawable.ic_task, "Belum ada sesi",
+                    "Kirim tugas pertama, sesinya muncul di sini.",
+                    "Kirim tugas",
+                ) { state.screen = Screen.TASK }
             }
         }
-        if (state.tasks.isNotEmpty()) {
-            item { Text("Tugas terakhir", fontWeight = FontWeight.Bold, color = Fg, fontSize = 16.sp) }
-            items(state.tasks.take(5)) { t -> TaskCard(t) }
+        items(state.sessions, key = { it.sessionId }) { s -> SessionCard(state, s) }
+        item { SectionHeader("Tugas terakhir", state.tasks.size) }
+        if (state.tasks.isEmpty()) {
+            item {
+                EmptyState(
+                    R.drawable.ic_bolt, "Belum ada tugas",
+                    "Tugas yang lu kirim bakal nongol di sini.",
+                    "Kirim tugas pertama",
+                ) { state.screen = Screen.TASK }
+            }
+        }
+        items(state.tasks.take(5), key = { it.id }) { t -> TaskBubble(t, compact = true) }
+    }
+}
+
+@Composable
+private fun SessionCard(state: AppState, s: SessionInfo) {
+    val attached = state.attachedId == s.sessionId
+    Panel(onClick = { state.openSession(s) }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                    .background(if (attached) Purple else Surface3),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    s.displayTitle().trim().firstOrNull()?.uppercase() ?: "S",
+                    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                    color = if (attached) Fg else Accent, fontSize = 17.sp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    s.displayTitle(), fontWeight = FontWeight.SemiBold, color = Fg,
+                    fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    listOfNotNull(s.workingDir, s.sessionId.take(12)).joinToString(" · "),
+                    fontSize = 11.sp, color = Faint, fontFamily = FontFamily.Monospace,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                val rel = relativeTime(s.updatedAtMs)
+                if (rel.isNotEmpty() || s.saved || s.archived) {
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (rel.isNotEmpty()) TagChip(rel, Faint)
+                        if (s.saved) TagChip("tersimpan", PurpleLight)
+                        if (s.archived) TagChip("arsip", Faint)
+                        if (attached) TagChip("lagi dibuka", Accent)
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                StatusChip(
+                    statusLabel(s.status), statusColor(s.status),
+                    pulsing = isBusyStatus(s.status),
+                )
+                Spacer(Modifier.height(6.dp))
+                SmallIcon(R.drawable.ic_chevron, Faint, 18)
+            }
+        }
+    }
+}
+
+// ---- bubble tugas (chat) -----------------------------------------------------
+
+@Composable
+private fun TaskBubble(t: TaskItem, compact: Boolean = false) {
+    val running = t.status.contains("berjalan")
+    Column(Modifier.fillMaxWidth().animateContentSize(tween(220))) {
+        // bubble user (kanan)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Box(
+                Modifier.fillMaxWidth(0.88f)
+                    .clip(RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp))
+                    .background(Purple.copy(alpha = 0.30f))
+                    .padding(horizontal = 13.dp, vertical = 10.dp)
+            ) {
+                Text(t.prompt, fontSize = 14.sp, color = Fg)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (t.demo) {
+                TagChip("demo lokal", Amber)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(relativeTime(t.id), fontSize = 11.sp, color = Faint)
+        }
+        Spacer(Modifier.height(8.dp))
+        // bubble agent (kiri)
+        Row(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.fillMaxWidth(0.94f)
+                    .clip(RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp))
+                    .background(Surface2)
+                    .padding(horizontal = 13.dp, vertical = 11.dp)
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SmallIcon(R.drawable.ic_terminal, Accent, 16)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            t.agent, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Fg,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        TagChip(t.model, PurpleLight, mono = true)
+                        Spacer(Modifier.weight(1f))
+                        StatusChip(t.status, statusColor(t.status), pulsing = running)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        t.reply.isNotBlank() -> Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                t.reply, fontSize = 13.sp, color = Fg,
+                                maxLines = if (compact) 4 else Int.MAX_VALUE,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (running) BlinkingCursor()
+                        }
+                        running -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            PulsingDot(Accent, pulsing = true, size = 8)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Agent lagi kerja…", fontSize = 13.sp, color = Muted)
+                        }
+                        else -> Text("Belum ada balasan.", fontSize = 13.sp, color = Faint)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TaskCard(t: TaskItem) {
-    Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusDot(statusColor(t.status))
-            Spacer(Modifier.width(10.dp))
-            Text(t.prompt, fontWeight = FontWeight.SemiBold, color = Fg, modifier = Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "${t.agent} · model ${t.model} · ${t.status}" + if (t.demo) " · demo lokal" else "",
-            fontSize = 12.sp, color = Muted, fontFamily = FontFamily.Monospace,
-        )
-        if (t.reply.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(t.reply, fontSize = 13.sp, color = Fg)
-        }
-    }
+private fun BlinkingCursor() {
+    val transition = rememberInfiniteTransition(label = "cursor")
+    val alpha by transition.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(450, easing = LinearEasing), RepeatMode.Reverse,
+        ),
+        label = "cursorAlpha",
+    )
+    Text("▍", fontSize = 13.sp, color = Accent, modifier = Modifier.alpha(alpha))
 }
+
+// ---- Tugas -------------------------------------------------------------------
 
 @Composable
 private fun ChipRow(label: String, options: List<String>, selected: String, onPick: (String) -> Unit) {
-    Text(label, fontSize = 12.sp, color = Muted, fontWeight = FontWeight.Bold)
+    Text(label, fontSize = 11.sp, color = Faint, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
     Row(
         Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         for (o in options) {
             FilterChip(
                 selected = o == selected,
                 onClick = { onPick(o) },
-                label = { Text(o) },
+                label = { Text(o, fontSize = 13.sp) },
+                shape = RoundedCornerShape(999.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = Surface3,
+                    labelColor = Muted,
+                    selectedContainerColor = Purple.copy(alpha = 0.45f),
+                    selectedLabelColor = Fg,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true, selected = o == selected,
+                    borderColor = Border, selectedBorderColor = PurpleLight,
+                ),
             )
         }
     }
 }
+
+@Composable
+private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Accent,
+    unfocusedBorderColor = Border,
+    focusedLabelColor = Accent,
+    unfocusedLabelColor = Muted,
+    focusedContainerColor = Surface1,
+    unfocusedContainerColor = Surface1,
+    cursorColor = Accent,
+)
 
 @Composable
 private fun TaskScreen(state: AppState) {
     var prompt by remember { mutableStateOf("") }
     var agent by remember { mutableStateOf(state.defaultAgent) }
     var model by remember { mutableStateOf(state.defaultModel) }
+    var showLog by remember { mutableStateOf(false) }
     LazyColumn(
-        Modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Header(
                 state, "Kirim tugas",
                 when {
-                    state.connected && !state.demoMode -> "Nyambung ke ${state.serverName.ifEmpty { state.connLabel }}"
+                    state.connected && !state.demoMode ->
+                        "Nyambung ke ${state.serverName.ifEmpty { state.connLabel }}"
                     state.demoMode -> "Mode demo lokal (mock) — bukan agent asli."
                     else -> "Belum pairing — tugas jalan simulasi demo lokal."
                 },
@@ -718,10 +1164,18 @@ private fun TaskScreen(state: AppState) {
         }
         item {
             Panel {
-                if (state.attachedTitle.isNotEmpty()) {
-                    Text("Sesi: ${state.attachedTitle}", fontSize = 13.sp, color = Accent)
-                    Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SmallIcon(R.drawable.ic_link, if (state.attachedTitle.isNotEmpty()) Accent else Faint, 16)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (state.attachedTitle.isNotEmpty()) "Sesi: ${state.attachedTitle}"
+                        else "Sesi baru dibuat pas kirim pertama",
+                        fontSize = 13.sp,
+                        color = if (state.attachedTitle.isNotEmpty()) Accent else Muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                Spacer(Modifier.height(12.dp))
                 ChipRow("AGENT", listOf("jcode", "jcode (plan)", "jcode (review)"), agent) { agent = it }
                 Spacer(Modifier.height(10.dp))
                 ChipRow("MODEL", listOf("default", "cepat", "pinter", "hemat"), model) { model = it }
@@ -731,7 +1185,28 @@ private fun TaskScreen(state: AppState) {
                     label = { Text("Tugas buat agent…") },
                     placeholder = { Text("cth: perbaiki error login, cek handler-nya") },
                     modifier = Modifier.fillMaxWidth(), minLines = 3,
+                    shape = RoundedCornerShape(14.dp), colors = fieldColors(),
                 )
+                if (state.tasks.isEmpty() && prompt.isBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        for (s in listOf(
+                            "Perbaiki error terakhir, jelasin penyebabnya",
+                            "Review perubahan terakhir sebelum commit",
+                            "Jalanin test, ringkas hasilnya",
+                        )) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(Surface3)
+                                    .clickable { prompt = s }
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) { Text(s, fontSize = 12.sp, color = Muted) }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -740,28 +1215,88 @@ private fun TaskScreen(state: AppState) {
                             state.sendTask(prompt.trim(), agent, model)
                             prompt = ""
                         },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Kirim tugas") }
-                    OutlinedButton(onClick = { state.stopCurrent() }) { Text("Stop") }
+                        modifier = Modifier.weight(1f).height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Accent, contentColor = Bg,
+                            disabledContainerColor = Surface3, disabledContentColor = Faint,
+                        ),
+                    ) {
+                        SmallIcon(R.drawable.ic_send, if (prompt.isNotBlank()) Bg else Faint)
+                        Spacer(Modifier.width(7.dp))
+                        Text("Kirim tugas", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { state.stopCurrent() },
+                        enabled = state.busy,
+                        modifier = Modifier.height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, if (state.busy) Red else Border),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Red, disabledContentColor = Faint,
+                        ),
+                    ) {
+                        SmallIcon(R.drawable.ic_stop, if (state.busy) Red else Faint)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Stop", fontWeight = FontWeight.Bold)
+                    }
                 }
-                Text(
-                    "Status agent: ${state.agentStatus}",
-                    fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 10.dp),
+                Spacer(Modifier.height(11.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PulsingDot(statusColor(state.agentStatus), pulsing = state.busy, size = 8)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "Agent: ${statusLabel(state.agentStatus)}" +
+                            if (state.busy) " — lagi kerja, bisa di-stop" else "",
+                        fontSize = 12.sp, color = Muted,
+                    )
+                    if (state.pendingPermission != null) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { state.screen = Screen.DIFF }) {
+                            Text("Review diff", color = Amber, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+        item { SectionHeader("Riwayat tugas (lokal)", state.tasks.size) }
+        if (state.tasks.isEmpty()) {
+            item {
+                EmptyState(
+                    R.drawable.ic_task, "Belum ada tugas",
+                    "Kirim yang pertama di atas — balasannya streaming di sini.",
                 )
             }
         }
-        item { Text("Riwayat tugas (lokal)", fontWeight = FontWeight.Bold, color = Fg, fontSize = 16.sp) }
-        if (state.tasks.isEmpty()) {
-            item { Text("Belum ada tugas. Kirim yang pertama di atas.", color = Muted, fontSize = 13.sp) }
-        }
-        items(state.tasks) { t -> TaskCard(t) }
+        items(state.tasks, key = { it.id }) { t -> TaskBubble(t) }
         if (state.log.isNotEmpty()) {
             item {
                 Panel {
-                    Text("Log", fontWeight = FontWeight.Bold, color = Fg)
-                    Spacer(Modifier.height(6.dp))
-                    for (l in state.log.takeLast(12)) {
-                        Text(l, fontSize = 11.sp, color = Muted, fontFamily = FontFamily.Monospace)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { showLog = !showLog },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SmallIcon(R.drawable.ic_terminal, Muted, 16)
+                        Spacer(Modifier.width(7.dp))
+                        Text("Log", fontWeight = FontWeight.Bold, color = Fg, fontSize = 14.sp)
+                        Spacer(Modifier.width(8.dp))
+                        TagChip(state.log.size.toString(), Faint)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (showLog) "sembunyiin" else "tampilin",
+                            fontSize = 12.sp, color = Accent,
+                        )
+                    }
+                    AnimatedVisibility(visible = showLog) {
+                        Column {
+                            Spacer(Modifier.height(8.dp))
+                            for (l in state.log.takeLast(14)) {
+                                Text(
+                                    l, fontSize = 11.sp, color = Muted,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -769,58 +1304,112 @@ private fun TaskScreen(state: AppState) {
     }
 }
 
+// ---- Diff --------------------------------------------------------------------
+
 @Composable
 private fun DiffScreen(state: AppState) {
     val perm = state.pendingPermission
     val diff = state.pendingDiff
     Column(
-        Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Header(state, "Review diff", "Approve/reject perubahan yang agent mau lakukan.")
         if (perm == null && diff == null) {
-            Panel {
-                Text("Nggak ada diff yang nunggu.", fontWeight = FontWeight.Bold, color = Fg)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Contoh tampilan diff (demo lokal) di bawah. Diff asli muncul " +
-                        "pas agent minta izin edit file.",
-                    fontSize = 13.sp, color = Muted,
-                )
+            EmptyState(
+                R.drawable.ic_diff, "Nggak ada diff yang nunggu",
+                "Diff asli muncul pas agent minta izin edit file. " +
+                    "Di bawah ini contoh tampilannya (demo lokal).",
+                "Kirim tugas",
+            ) { state.screen = Screen.TASK }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                TagChip("CONTOH — DEMO LOKAL", Amber)
+                val demo = remember { DiffParser.parseUnifiedDiff(AppState.DEMO_DIFF) }
+                TagChip("+${demo.additions}", Green, mono = true)
+                TagChip("−${demo.deletions}", Red, mono = true)
             }
             DiffView(DiffParser.parseUnifiedDiff(AppState.DEMO_DIFF))
         } else {
             Panel {
-                Text("Tool: ${perm?.toolName ?: "edit"}", fontWeight = FontWeight.Bold, color = Fg)
-                Spacer(Modifier.height(6.dp))
-                Text(perm?.description ?: "", fontSize = 13.sp, color = Muted)
-                if (diff != null) {
-                    Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PulsingDot(Amber, pulsing = true, size = 9)
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        "${diff.files.joinToString(", ")} · ${diff.summary()}",
-                        fontSize = 12.sp, color = Accent, fontFamily = FontFamily.Monospace,
+                        "Agent minta izin", fontWeight = FontWeight.Bold,
+                        color = Amber, fontSize = 14.sp,
                     )
+                    Spacer(Modifier.weight(1f))
+                    TagChip(perm?.toolName ?: "edit", PurpleLight, mono = true)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(perm?.description ?: "", fontSize = 13.sp, color = Fg)
+                if (diff != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (f in diff.files) TagChip(f, Accent, mono = true)
+                        TagChip("+${diff.additions} baris", Green, mono = true)
+                        TagChip("−${diff.deletions} baris", Red, mono = true)
+                    }
                 }
             }
             if (diff != null) DiffView(diff)
-            else Panel { Text("Nggak ada diff terstruktur di permintaan ini — putuskan dari deskripsi di atas.", color = Muted, fontSize = 13.sp) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            else Panel {
+                Text(
+                    "Nggak ada diff terstruktur di permintaan ini — " +
+                        "putuskan dari deskripsi di atas.",
+                    color = Muted, fontSize = 13.sp,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Button(
                     onClick = { state.decidePermission(allow = true) },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Bg),
-                ) { Text("Approve") }
+                    modifier = Modifier.weight(1f).height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Green, contentColor = Bg,
+                    ),
+                ) {
+                    SmallIcon(R.drawable.ic_check, Bg, 20)
+                    Spacer(Modifier.width(7.dp))
+                    Text("Approve", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                }
                 Button(
                     onClick = { state.decidePermission(allow = false) },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Bg),
-                ) { Text("Reject") }
+                    modifier = Modifier.weight(1f).height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Red, contentColor = Bg,
+                    ),
+                ) {
+                    SmallIcon(R.drawable.ic_close, Bg, 20)
+                    Spacer(Modifier.width(7.dp))
+                    Text("Reject", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                }
             }
             if (state.connected) {
                 OutlinedButton(
                     onClick = { state.decidePermission(allow = true, always = true) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Approve selalu (allow_always)") }
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Green.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Green),
+                ) { Text("Approve selalu buat tool ini (allow_always)") }
+                Text(
+                    "Keputusan dikirim ke agent sebagai permission_response.",
+                    fontSize = 12.sp, color = Faint,
+                )
+            } else {
+                Text(
+                    "Demo lokal — keputusan ini nggak ngubah file apa pun.",
+                    fontSize = 12.sp, color = Faint,
+                )
             }
         }
     }
@@ -831,143 +1420,314 @@ private fun DiffView(diff: ParsedDiff) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1117)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0E13)),
+        border = BorderStroke(1.dp, Border),
     ) {
-        Column(
-            Modifier.padding(12.dp).horizontalScroll(rememberScrollState()),
-        ) {
-            for (line in diff.lines) {
-                val (fg, bg) = when (line.kind) {
-                    DiffLineKind.ADD -> Green to Color(0xFF12261A)
-                    DiffLineKind.REMOVE -> Red to Color(0xFF2A1416)
-                    DiffLineKind.HUNK_HEADER -> Accent to Color.Transparent
-                    DiffLineKind.FILE_HEADER -> Fg to Color.Transparent
-                    DiffLineKind.META -> Muted to Color.Transparent
-                    DiffLineKind.CONTEXT -> Color(0xFFC9D1D9) to Color.Transparent
+        Box(Modifier.horizontalScroll(rememberScrollState())) {
+            Column(Modifier.width(IntrinsicSize.Max).padding(vertical = 8.dp)) {
+                for (line in diff.lines) {
+                    val (fg, bg, sign) = when (line.kind) {
+                        DiffLineKind.ADD -> Triple(Green, Green.copy(alpha = 0.13f), "+")
+                        DiffLineKind.REMOVE -> Triple(Red, Red.copy(alpha = 0.13f), "−")
+                        DiffLineKind.HUNK_HEADER ->
+                            Triple(Accent, Purple.copy(alpha = 0.22f), "@")
+                        DiffLineKind.FILE_HEADER -> Triple(Fg, Surface3, " ")
+                        DiffLineKind.META -> Triple(Faint, Color.Transparent, " ")
+                        DiffLineKind.CONTEXT ->
+                            Triple(Color(0xFFC9D1D9), Color.Transparent, " ")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().background(bg)
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            sign, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold, color = fg,
+                            modifier = Modifier.width(16.dp),
+                        )
+                        Text(
+                            line.text.ifEmpty { " " },
+                            fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                            color = fg,
+                            fontWeight = if (line.kind == DiffLineKind.FILE_HEADER ||
+                                line.kind == DiffLineKind.HUNK_HEADER
+                            ) FontWeight.Bold else FontWeight.Normal,
+                            softWrap = false,
+                        )
+                    }
                 }
-                Text(
-                    line.text.ifEmpty { " " },
-                    fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                    color = fg,
-                    modifier = Modifier.background(bg).padding(horizontal = 4.dp),
-                )
             }
         }
     }
 }
 
+// ---- Pairing -----------------------------------------------------------------
+
 @Composable
 private fun PairingScreen(state: AppState) {
+    var showCode by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Header(state, "Pairing", "Sambungkan HP ini ke jcode di mesin/VPS lu.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val steps = listOf("Jalanin relay", "Isi alamat + kode", "Hubungkan")
+            for ((i, label) in steps.withIndex()) {
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                        .background(Surface2).padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(24.dp).clip(CircleShape)
+                            .background(Purple.copy(alpha = 0.4f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            (i + 1).toString(), fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold, color = Fg,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(label, fontSize = 11.sp, color = Muted)
+                }
+            }
+        }
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(if (state.connected) Green else Red)
-                Spacer(Modifier.width(10.dp))
-                Text(state.connLabel, fontWeight = FontWeight.Bold, color = Fg)
+                PulsingDot(if (state.connected) Green else Red, pulsing = state.busy, size = 10)
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    state.connLabel, fontWeight = FontWeight.Bold, color = Fg,
+                    fontSize = 15.sp, modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                StatusChip(
+                    when {
+                        state.demoMode -> "demo lokal"
+                        state.connected -> "terhubung"
+                        else -> "belum pairing"
+                    },
+                    when {
+                        state.connected && !state.demoMode -> Green
+                        else -> Amber
+                    },
+                )
             }
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(
                 value = state.host, onValueChange = { state.host = it },
                 label = { Text("Alamat server (host/IP relay)") },
                 placeholder = { Text("cth: 100.x.x.x (Tailscale) / vps.lu") },
+                leadingIcon = { SmallIcon(R.drawable.ic_link, Muted) },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
+                shape = RoundedCornerShape(14.dp), colors = fieldColors(),
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = state.port, onValueChange = { state.port = it },
-                    label = { Text("Port") }, modifier = Modifier.weight(1f), singleLine = true,
+                    label = { Text("Port") }, modifier = Modifier.weight(1f),
+                    singleLine = true, shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors(),
                 )
                 OutlinedTextField(
                     value = state.pairingCode, onValueChange = { state.pairingCode = it },
                     label = { Text("Kode pairing (token relay)") },
                     modifier = Modifier.weight(2f), singleLine = true,
+                    shape = RoundedCornerShape(14.dp), colors = fieldColors(),
+                    visualTransformation = if (showCode) VisualTransformation.None
+                    else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showCode = !showCode }) {
+                            Text(
+                                if (showCode) "Sembunyi" else "Lihat",
+                                fontSize = 12.sp, color = Accent,
+                            )
+                        }
+                    },
+                )
+            }
+            if (state.host.isBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Isi alamat relay dulu — biasanya IP Tailscale mesin yang jalanin jcode.",
+                    fontSize = 12.sp, color = Faint,
                 )
             }
             Spacer(Modifier.height(14.dp))
             Button(
                 enabled = state.host.isNotBlank(),
                 onClick = { state.connectReal() },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Simpan & hubungkan") }
-            Spacer(Modifier.height(8.dp))
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Accent, contentColor = Bg,
+                    disabledContainerColor = Surface3, disabledContentColor = Faint,
+                ),
+            ) {
+                SmallIcon(R.drawable.ic_link, if (state.host.isNotBlank()) Bg else Faint)
+                Spacer(Modifier.width(7.dp))
+                Text("Simpan & hubungkan", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+            Spacer(Modifier.height(9.dp))
             OutlinedButton(
                 onClick = { state.connectDemo() },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Coba mode demo lokal (tanpa server)") }
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Amber.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber),
+            ) {
+                SmallIcon(R.drawable.ic_bolt, Amber)
+                Spacer(Modifier.width(7.dp))
+                Text("Coba mode demo lokal (tanpa server)")
+            }
             if (state.connected) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 TextButton(onClick = { state.disconnect() }, modifier = Modifier.fillMaxWidth()) {
                     Text("Putuskan koneksi", color = Red)
                 }
             }
         }
         Panel {
-            Text("Jujur soal status", fontWeight = FontWeight.Bold, color = Fg)
-            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SmallIcon(R.drawable.ic_shield, Amber, 19)
+                Spacer(Modifier.width(8.dp))
+                Text("Jujur soal status", fontWeight = FontWeight.Bold, color = Fg)
+            }
+            Spacer(Modifier.height(8.dp))
             Text(
                 "jcode asli jalan lewat Unix socket lokal, bukan TCP — jadi HP " +
                     "nyambung lewat jcode-relay (adapter Rust di repo ini, folder rust/) " +
                     "yang jalan di mesin/VPS yang sama dengan jcode. Pairing ini " +
                     "menyimpan alamat + kode secara lokal dan mencoba connect beneran, " +
                     "tapi koneksi ke daemon jcode asli belum terverifikasi end-to-end. " +
-                    "Jangan expose relay mentah ke internet: pakai Tailscale/WireGuard/SSH tunnel.",
+                    "Jangan expose relay mentah ke internet.",
                 fontSize = 13.sp, color = Muted,
             )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TagChip("Tailscale", Green)
+                TagChip("WireGuard", Green)
+                TagChip("SSH tunnel", Green)
+            }
         }
     }
 }
 
+// ---- Pengaturan ---------------------------------------------------------------
+
 @Composable
 private fun SettingsScreen(state: AppState) {
+    var saved by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Header(state, "Pengaturan", "Alamat server & default tugas.")
+        SectionHeader("Koneksi")
         Panel {
             OutlinedTextField(
-                value = state.host, onValueChange = { state.host = it },
+                value = state.host, onValueChange = { state.host = it; saved = false },
                 label = { Text("Alamat server") },
+                leadingIcon = { SmallIcon(R.drawable.ic_link, Muted) },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
+                shape = RoundedCornerShape(14.dp), colors = fieldColors(),
             )
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
-                value = state.port, onValueChange = { state.port = it },
+                value = state.port, onValueChange = { state.port = it; saved = false },
                 label = { Text("Port relay") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
+                shape = RoundedCornerShape(14.dp), colors = fieldColors(),
             )
-            Spacer(Modifier.height(14.dp))
+        }
+        SectionHeader("Default tugas")
+        Panel {
             ChipRow("AGENT DEFAULT", listOf("jcode", "jcode (plan)", "jcode (review)"), state.defaultAgent) {
-                state.defaultAgent = it
+                state.defaultAgent = it; saved = false
             }
             Spacer(Modifier.height(10.dp))
             ChipRow("MODEL DEFAULT", listOf("default", "cepat", "pinter", "hemat"), state.defaultModel) {
-                state.defaultModel = it
+                state.defaultModel = it; saved = false
             }
             Spacer(Modifier.height(14.dp))
-            Button(onClick = { state.saveSettings() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Simpan pengaturan")
+            Button(
+                onClick = { state.saveSettings(); saved = true },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (saved) Green else Accent, contentColor = Bg,
+                ),
+            ) {
+                if (saved) {
+                    SmallIcon(R.drawable.ic_check, Bg)
+                    Spacer(Modifier.width(7.dp))
+                }
+                Text(
+                    if (saved) "Tersimpan" else "Simpan pengaturan",
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                )
             }
         }
+        SectionHeader("Tentang")
         Panel {
-            Text("Tentang", fontWeight = FontWeight.Bold, color = Fg)
-            Spacer(Modifier.height(6.dp))
+            val rows = listOf(
+                "Versi" to "jcode-mobile v0.1.1",
+                "Core" to NativeCore.version(),
+                "Upstream" to "jcode (1jehuang/jcode, MIT)",
+                "Ikon" to "mark resmi jcode",
+                "Status" to if (state.connected && !state.demoMode) "terhubung"
+                else "demo lokal / belum pairing",
+            )
+            for ((i, row) in rows.withIndex()) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+                    Text(row.first, fontSize = 13.sp, color = Muted, modifier = Modifier.width(86.dp))
+                    Text(row.second, fontSize = 13.sp, color = Fg, fontWeight = FontWeight.SemiBold)
+                }
+                if (i < rows.lastIndex) HorizontalDivider(color = Border)
+            }
+        }
+        SectionHeader("Data lokal")
+        Panel {
             Text(
-                "jcode-mobile v0.1.0 · Kotlin + Compose, core Rust di folder rust/.\n" +
-                    "Core: ${NativeCore.version()}\n" +
-                    "Companion buat jcode (1jehuang/jcode, MIT). Ikon: mark resmi jcode.",
+                "Riwayat tugas tersimpan di HP ini aja (${state.tasks.size} tugas).",
                 fontSize = 13.sp, color = Muted,
             )
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = Surface1)
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = { state.clearHistory() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Hapus riwayat tugas lokal", color = Red)
+            Spacer(Modifier.height(11.dp))
+            if (!confirmClear) {
+                OutlinedButton(
+                    onClick = { confirmClear = true },
+                    enabled = state.tasks.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Red.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Red, disabledContentColor = Faint,
+                    ),
+                ) { Text("Hapus riwayat tugas lokal") }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { state.clearHistory(); confirmClear = false },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Red, contentColor = Bg,
+                        ),
+                    ) { Text("Yakin, hapus", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = { confirmClear = false },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Border),
+                    ) { Text("Batal") }
+                }
             }
         }
     }
