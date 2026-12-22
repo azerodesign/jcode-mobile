@@ -1,0 +1,6 @@
+build/
+app/build/
+.gradle/
+rust/target/
+*.apk
+local.properties
