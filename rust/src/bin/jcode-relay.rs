@@ -4,7 +4,7 @@
 //!
 //! Usage:
 //!   JCODE_RELAY_TOKEN=<token> jcode-relay [listen_addr] [api_socket]
-//!   defaults: 0.0.0.0:7331  $XDG_RUNTIME_DIR/jcode-api.sock
+//!   defaults: 127.0.0.1:7331  $XDG_RUNTIME_DIR/jcode-api.sock
 //!
 //! Wire: client first line `{"auth":"<token>"}` -> relay replies
 //! `{"v":1,"ev":"relay_ok"}` or `{"v":1,"ev":"relay_denied"}` + close,
@@ -31,7 +31,9 @@ fn api_socket_default() -> String {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let listen = args.get(1).cloned().unwrap_or_else(|| "0.0.0.0:7331".into());
+    // Localhost is the safe default. Exposing the relay remotely must be an
+    // explicit operator choice, ideally through Tailscale/WireGuard/SSH.
+    let listen = args.get(1).cloned().unwrap_or_else(|| "127.0.0.1:7331".into());
     let socket = args.get(2).cloned().unwrap_or_else(api_socket_default);
     let token = match std::env::var("JCODE_RELAY_TOKEN") {
         Ok(t) if t.len() >= 8 => t,
@@ -60,16 +62,19 @@ fn main() {
 fn handle(tcp: TcpStream, token: &str, socket: &str) {
     let peer = tcp.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let _ = tcp.set_nodelay(true);
+    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let mut reader = BufReader::new(match tcp.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
-    let mut first = String::new();
-    if reader.read_line(&mut first).unwrap_or(0) == 0 {
+    // Do not allow an unauthenticated peer to make us allocate an arbitrary
+    // amount of memory while waiting for the first newline.
+    let mut first = Vec::with_capacity(256);
+    if reader.read_until(b'\n', &mut first).unwrap_or(0) == 0 || first.len() > 4096 {
         return;
     }
-    let authed = jcode_mobile_core::json::parse(first.trim())
-        .ok()
+    let authed = std::str::from_utf8(&first).ok()
+        .and_then(|line| jcode_mobile_core::json::parse(line.trim()).ok())
         .and_then(|v| v.str_field("auth").map(|a| constant_time_eq(a, token)))
         .unwrap_or(false);
     let mut writer = tcp;

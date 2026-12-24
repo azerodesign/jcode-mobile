@@ -100,8 +100,8 @@ aarch64-linux-android` → `jniLibs/arm64-v8a/` → `System.loadLibrary`.
 ## Build & test
 
 ```bash
-# Rust core (10 unit test)
-cd core && cargo test --offline && cargo build --offline
+# Rust core (10 unit tests)
+cd rust && cargo test --offline && cargo build --offline
 
 # E2E mock: mock-jcode (unix) → jcode-relay (TCP+token) → client Python
 python3 tools/e2e_mock_test.py
