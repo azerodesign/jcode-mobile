@@ -122,10 +122,10 @@ ke host itu dengan token `mock-token`.
    `jcode serve` (daemon) dan bridge yang menyediakan `jcode-api.sock`
    (cek `ls $XDG_RUNTIME_DIR/jcode*.sock`; kalau bridge belum jalan,
    jalanin `jcode-harness-api-bridge` / `jcode api-bridge` sesuai build).
-2. Build relay di VPS: `cd core && cargo build --release --bin jcode-relay`
-3. Jalanin: `JCODE_RELAY_TOKEN=$(openssl rand -hex 16) ./target/release/jcode-relay 0.0.0.0:7331`
-   (simpan tokennya; idealnya bind ke interface Tailscale saja).
-4. Di HP: pairing host = IP Tailscale VPS, port 7331, token di atas.
+2. Build relay di VPS: `cd rust && cargo build --release --bin jcode-relay`
+3. Jalankan dengan bind ke interface WireGuard: `JCODE_RELAY_TOKEN=$(openssl rand -hex 32) ./target/release/jcode-relay 10.8.0.1:7331 "$XDG_RUNTIME_DIR/jcode-api.sock"`
+   (simpan tokennya, dan jangan expose port relay ke internet publik).
+4. Di HP: pairing host = IP WireGuard VPS (`10.8.0.1` pada contoh), port 7331, token di atas. Lihat [panduan WireGuard](docs/WIREGUARD.md).
 5. Verifikasi berurutan: hello_ok (nama server asli) → list sesi →
    attach + history → kirim tugas kecil → streaming + status →
    permission request (cek bentuk description asli jcode — ini yang
