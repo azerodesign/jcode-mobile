@@ -83,15 +83,15 @@ fn handle(tcp: TcpStream, token: &str, socket: &str) {
         let _ = writer.write_all(b"{\"v\":1,\"ev\":\"relay_denied\"}\n");
         return;
     }
+    // The timeout only protects the unauthenticated handshake. Established
+    // sessions may legitimately stay idle while the agent is thinking.
+    let _ = writer.set_read_timeout(None);
     let unix = match UnixStream::connect(socket) {
         Ok(u) => u,
         Err(e) => {
             eprintln!("{peer}: connect unix {socket} gagal: {e} (jcode serve / api-bridge jalan?)");
             let _ = writer.write_all(
-                format!(
-                    "{{\"v\":1,\"ev\":\"error\",\"code\":\"internal\",\"message\":\"relay: cannot connect {socket}: {e}\"}}\n"
-                )
-                .as_bytes(),
+                b"{\"v\":1,\"ev\":\"error\",\"code\":\"internal\",\"message\":\"relay: cannot connect to jcode API\"}\n",
             );
             return;
         }
