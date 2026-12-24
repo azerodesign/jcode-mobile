@@ -51,8 +51,16 @@ phone ──TCP NDJSON──▶ jcode-relay ──unix──▶ jcode-api.sock �
 ```
 
 Token = gerbang, **bukan enkripsi**. Siapa pun yang pegang token dapat
-akses agent penuh (harness API bisa jalanin tool). Taruh di belakang
-Tailscale/WireGuard/SSH tunnel, jangan expose mentah ke internet.
+akses agent penuh (harness API bisa jalanin tool). Untuk HP, gunakan
+Tailscale sebagai pilihan termudah, atau WireGuard/SSH tunnel. Jangan expose
+relay mentah ke internet.
+
+### Rekomendasi koneksi HP
+
+Gunakan Tailscale di komputer/VPS dan Android, login ke tailnet yang sama,
+lalu jalankan relay pada IP Tailscale host. Panduan lengkap ada di
+[docs/TAILSCALE.md](docs/TAILSCALE.md). Panduan WireGuard manual tetap ada di
+[docs/WIREGUARD.md](docs/WIREGUARD.md).
 
 ## Arsitektur
 
