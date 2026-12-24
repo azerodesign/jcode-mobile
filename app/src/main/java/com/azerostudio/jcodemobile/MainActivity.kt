@@ -145,6 +145,7 @@ data class TaskItem(
 
 class AppState(private val context: Context) {
     private val prefs = context.getSharedPreferences("jcode_mobile", Context.MODE_PRIVATE)
+    private val secureTokens = SecureTokenStore(context)
     private val main = Handler(Looper.getMainLooper())
 
     var screen by mutableStateOf(Screen.HOME)
@@ -158,7 +159,15 @@ class AppState(private val context: Context) {
 
     var host by mutableStateOf(prefs.getString("host", "") ?: "")
     var port by mutableStateOf(prefs.getString("port", "7331") ?: "7331")
-    var pairingCode by mutableStateOf(prefs.getString("pairing_code", "") ?: "")
+    var pairingCode by mutableStateOf(secureTokens.get().ifBlank {
+        // Migrate the old plaintext token once, then remove it immediately.
+        prefs.getString("pairing_code", "")?.orEmpty().also { legacy ->
+            if (!legacy.isNullOrBlank()) {
+                secureTokens.put(legacy)
+                prefs.edit().remove("pairing_code").apply()
+            }
+        } ?: ""
+    })
     var defaultModel by mutableStateOf(prefs.getString("default_model", "default") ?: "default")
     var defaultAgent by mutableStateOf(prefs.getString("default_agent", "jcode") ?: "jcode")
 
@@ -220,8 +229,8 @@ class AppState(private val context: Context) {
         prefs.edit()
             .putString("host", host.trim())
             .putString("port", port.trim())
-            .putString("pairing_code", pairingCode.trim())
             .apply()
+        secureTokens.put(pairingCode.trim())
     }
 
     fun connectReal() {
