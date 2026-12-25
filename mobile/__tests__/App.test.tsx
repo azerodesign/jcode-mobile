@@ -15,7 +15,6 @@ jest.mock('../src/relay', () => ({
 }));
 
 test('chat opens with a prompt and supports a local streaming review', async () => {
-  jest.useFakeTimers();
   let app!: ReactTestRenderer.ReactTestRenderer;
   try {
     await act(async () => {
@@ -29,14 +28,13 @@ test('chat opens with a prompt and supports a local streaming review', async () 
     await act(async () => prompt().props.onChange('Review auth'));
     await act(async () => prompt().props.onSend());
     expect(prompt().props.busy).toBe(true);
-    await act(async () => jest.advanceTimersByTime(1100));
+    await act(() => new Promise(resolve => setTimeout(resolve, 1150)));
     expect(action('Izinkan sekali')).toBeDefined();
     await act(async () => action('Izinkan sekali')?.props.onPress());
     expect(prompt().props.busy).toBe(false);
     expect(action('Izinkan sekali')).toBeUndefined();
   } finally {
     if (app) await act(async () => app.unmount());
-    jest.useRealTimers();
   }
 });
 

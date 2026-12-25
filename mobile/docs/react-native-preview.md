@@ -1,4 +1,4 @@
-## v0.3.0-preview.3
+## v0.3.0-preview.4
 
 - Perbaikan penyimpanan token pairing di Android Keystore.
 - Pesan pairing membedakan relay tidak terjangkau, token ditolak, dan API jcode gagal terhubung.
