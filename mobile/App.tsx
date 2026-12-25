@@ -1,0 +1,410 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  KeyboardAvoidingView, Platform, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+} from 'react-native';
+import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
+import {Action, colors, MessageView, PromptInput, ui} from './src/chat-elements';
+import type {Message} from './src/chat-elements';
+import * as relay from './src/relay';
+import type {Frame, Session} from './src/relay';
+
+type ActiveTurn = {id: string; session?: string; segment: number};
+type Pending = {resolve: (frame: Frame) => void; reject: (error: Error) => void};
+type Mode = 'offline' | 'demo' | 'live';
+
+function Chat() {
+  const [mode, setMode] = useState<Mode>('offline');
+  const [server, setServer] = useState('');
+  const [panel, setPanel] = useState<'chat' | 'sessions' | 'pairing'>('chat');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('7331');
+  const [token, setToken] = useState('');
+  const [savedToken, setSavedToken] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [error, setError] = useState('');
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [session, setSession] = useState<Session>();
+  const [thread, setThread] = useState<Message[]>([]);
+  const [draft, setDraft] = useState('');
+  const [away, setAway] = useState(false);
+  const turn = useRef<ActiveTurn | undefined>(undefined);
+  const nextTurn = useRef(0);
+  const pending = useRef(new Map<number, Pending>());
+  const following = useRef(true);
+  const scroll = useRef<ScrollView>(null);
+  const drafts = useRef(new Map<string, string>());
+  const draftKey = session?.session_id ?? (mode === 'demo' ? 'demo' : 'new');
+
+  function changeDraft(value: string, key = draftKey) {
+    drafts.current.set(key, value);
+    setDraft(value);
+  }
+
+  function finish() {
+    turn.current = undefined;
+    setBusy(false);
+    setStopping(false);
+  }
+
+  function appendText(active: ActiveTurn, text: string) {
+    const id = `${active.id}:text:${active.segment}`;
+    setThread(items => {
+      const last = items.at(-1);
+      if (last?.id === id) {
+        return [...items.slice(0, -1), {...last, content: last.content + text}];
+      }
+      return [...items, {id, role: 'assistant', content: text}];
+    });
+  }
+
+  function onFrame(frame: Frame) {
+    if (frame.reply_to !== undefined) {
+      const request = pending.current.get(frame.reply_to);
+      if (request) {
+        if (frame.ev === 'error') request.reject(new Error('Server menolak permintaan.'));
+        else request.resolve(frame);
+      }
+    }
+    const active = turn.current;
+    if (!active?.session || (frame.session_id && frame.session_id !== active.session)) return;
+
+    switch (frame.ev) {
+      case 'text_delta':
+        if (frame.text) appendText(active, frame.text);
+        break;
+      case 'tool_start':
+        active.segment++;
+        setThread(items => [...items, {
+          id: `${active.id}:tool:${frame.call_id ?? active.segment}`,
+          role: 'tool', content: `Menjalankan ${frame.name || 'tool'}…`,
+        }]);
+        break;
+      case 'tool_done':
+        setThread(items => items.map(item => item.id === `${active.id}:tool:${frame.call_id ?? active.segment}`
+          ? {...item, content: `${frame.name || 'Tool'} selesai${frame.output ? '\n' + frame.output : ''}`}
+          : item));
+        break;
+      case 'permission_request':
+        if (!frame.request_id) break;
+        active.segment++;
+        setThread(items => {
+          const id = `${active.id}:approval:${frame.request_id}`;
+          return items.some(item => item.id === id) ? items : [...items, {
+            id, role: 'approval', content: frame.description || frame.tool_name || 'Izin tool',
+            requestId: frame.request_id,
+          }];
+        });
+        break;
+      case 'turn_done':
+        finish();
+        if (frame.success === false) setError('Tugas berhenti atau gagal.');
+        break;
+    }
+  }
+
+  useEffect(() => {
+    const requests = pending.current;
+    const stopListening = relay.listen(onFrame, message => {
+      setMode('offline');
+      setError(message);
+      finish();
+      requests.forEach(request => request.reject(new Error(message)));
+    });
+    relay.loadPairing().then(config => {
+      setHost(config.host);
+      setPort(config.port);
+      setSavedToken(config.hasToken);
+    }).catch(() => setError('Setelan koneksi gagal dibaca.'));
+    return () => {
+      stopListening();
+      relay.disconnect();
+      requests.forEach(request => request.reject(new Error('Koneksi ditutup.')));
+    };
+  }, []);
+
+  function request(req: string, fields: Record<string, string | number> = {}): Promise<Frame> {
+    const {id, written} = relay.send(req, fields);
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => settle(new Error('Relay belum merespons.')), 12_000);
+      function settle(result: Frame | Error) {
+        clearTimeout(timeout);
+        pending.current.delete(id);
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+      }
+      pending.current.set(id, {resolve: settle, reject: settle});
+      written.catch(() => settle(new Error('Gagal mengirim permintaan ke relay.')));
+    });
+  }
+
+  function showError(reason: unknown) {
+    setError(reason instanceof Error ? reason.message : 'Terjadi kesalahan.');
+  }
+
+  function resetConversation(next?: Session, nextMode = mode) {
+    setSession(next);
+    setThread([]);
+    following.current = true;
+    setAway(false);
+    setDraft(drafts.current.get(next?.session_id ?? (nextMode === 'demo' ? 'demo' : 'new')) ?? '');
+  }
+
+  async function pair() {
+    const number = Number(port);
+    if (!host.trim() || !Number.isInteger(number) || number < 1 || number > 65535) {
+      setError('Masukkan alamat relay dan port yang valid.');
+      return;
+    }
+    setWorking(true);
+    setError('');
+    try {
+      const name = await relay.connect(host.trim(), number, token.trim(), savedToken && !token.trim());
+      setServer(name);
+      setMode('live');
+      setSavedToken(savedToken || Boolean(token.trim()));
+      setToken('');
+      resetConversation(undefined, 'live');
+      setPanel('chat');
+    } catch (reason) {
+      showError(reason);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function openSessions() {
+    setPanel('sessions');
+    if (mode !== 'live') return;
+    setWorking(true);
+    setError('');
+    try {
+      const frame = await request('list_sessions', {limit: 50});
+      setSessions(frame.sessions ?? []);
+    } catch (reason) {
+      showError(reason);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function selectSession(selected: Session) {
+    setWorking(true);
+    setError('');
+    try {
+      await request('attach_session', {session_id: selected.session_id});
+      const history = await request('get_history', {session_id: selected.session_id});
+      resetConversation(selected);
+      setThread((history.messages ?? []).flatMap((item, index) =>
+        typeof item.content === 'string' && (item.role === 'user' || item.role === 'assistant')
+          ? [{id: `history:${index}`, content: item.content, role: item.role}] : []));
+      setPanel('chat');
+    } catch (reason) {
+      showError(reason);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function submit() {
+    const content = draft.trim();
+    if (!content || turn.current || mode === 'offline') return;
+
+    const active: ActiveTurn = {id: String(++nextTurn.current), session: session?.session_id, segment: 0};
+    turn.current = active;
+    setBusy(true);
+    setError('');
+    following.current = true;
+    setAway(false);
+    setThread(items => [...items, {id: `${active.id}:user`, role: 'user', content}]);
+    changeDraft('');
+    if (mode === 'demo') {
+      const chunks = ['Ini contoh balasan dari demo lokal. ', 'Permintaan lo: ', content];
+      chunks.forEach((chunk, i) => setTimeout(() => {
+        if (turn.current === active) appendText(active, chunk);
+      }, (i + 1) * 250));
+      setTimeout(() => {
+        if (turn.current !== active) return;
+        setThread(items => [...items, {id: `${active.id}:approval`, role: 'approval',
+          content: 'Pratinjau demo · src/auth.ts\n- sameSite: "strict"\n+ sameSite: "lax"'}]);
+      }, 1050);
+      return;
+    }
+
+    try {
+      if (!active.session) {
+        const created = await request('create_session');
+        if (!created.session?.session_id) throw new Error('Server tidak mengembalikan ID sesi.');
+        if (turn.current !== active) return;
+        active.session = created.session.session_id;
+        drafts.current.delete(active.session);
+        setSession(created.session);
+      }
+      await request('send_message', {session_id: active.session, content});
+    } catch (reason) {
+      if (turn.current !== active) return;
+      finish();
+      showError(reason);
+    }
+  }
+
+  function markDecision(id: string, decision: string | undefined) {
+    setThread(items => items.map(item => item.id === id ? {...item, decision} : item));
+  }
+
+  async function decide(id: string, allow: boolean) {
+    const active = turn.current;
+    if (!active) return;
+    const item = thread.find(message => message.id === id);
+    if (!item || item.decision) return;
+    markDecision(id, 'Mengirim keputusan…');
+    try {
+      if (mode === 'live' && active.session && item.requestId) {
+        await request('permission_response', {session_id: active.session,
+          request_id: item.requestId, decision: allow ? 'allow' : 'deny'});
+      } else if (mode === 'demo') {
+        active.segment++;
+        appendText(active, allow ? 'Perubahan demo disetujui.' : 'Perubahan demo ditolak.');
+        finish();
+      }
+      markDecision(id, allow ? 'Diizinkan sekali' : 'Ditolak');
+    } catch (reason) {
+      markDecision(id, undefined);
+      showError(reason);
+    }
+  }
+
+  async function stop() {
+    const active = turn.current;
+    if (!active || stopping) return;
+    if (mode === 'demo') {
+      finish();
+      return;
+    }
+    if (!active.session) return;
+    setStopping(true);
+    try {
+      await request('cancel', {session_id: active.session});
+    } catch (reason) {
+      setStopping(false);
+      showError(reason);
+    }
+  }
+
+  function demo() {
+    relay.disconnect();
+    setMode('demo');
+    setError('');
+    resetConversation(undefined, 'demo');
+    setPanel('chat');
+  }
+
+  const status = mode === 'live' ? (server || 'Terhubung') : mode === 'demo' ? 'Demo lokal' : 'Belum terhubung';
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <StatusBar barStyle="light-content" />
+      <KeyboardAvoidingView style={styles.layout} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.header}>
+          <Action label={panel === 'chat' ? 'Sesi' : 'Kembali'} disabled={busy || working}
+            onPress={() => panel === 'chat' ? openSessions() : setPanel('chat')} />
+          <View style={styles.heading}>
+            <Text numberOfLines={1} style={styles.title}>{panel === 'pairing' ? 'Koneksi' :
+              panel === 'sessions' ? 'Riwayat sesi' : session?.title || 'Chat baru'}</Text>
+            <Text numberOfLines={1} style={ui.muted}>{status}</Text>
+          </View>
+          <Action label="Koneksi" disabled={busy || working || panel === 'pairing'}
+            onPress={() => {setError(''); setPanel('pairing');}} />
+        </View>
+        {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        {panel === 'chat' ? <>
+          <ScrollView ref={scroll} style={styles.stretch} contentContainerStyle={styles.thread}
+            keyboardShouldPersistTaps="handled" scrollEventThrottle={32}
+            onScroll={({nativeEvent: {contentOffset, contentSize, layoutMeasurement}}) => {
+              const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 80;
+              following.current = nearEnd;
+              setAway(!nearEnd);
+            }}
+            onContentSizeChange={() => {
+              if (following.current) scroll.current?.scrollToEnd({animated: false});
+            }}>
+            {thread.length === 0 ? <View style={styles.empty}>
+              <Text style={styles.lead}>Apa yang mau lo kerjain?</Text>
+              {mode === 'offline' ? <View style={styles.choices}>
+                <Action label="Hubungkan relay" primary onPress={() => setPanel('pairing')} />
+                <Action label="Coba demo" onPress={demo} />
+              </View> : <Action label="Cek perubahan terakhir"
+                onPress={() => changeDraft('Review perubahan terakhir dan ringkas temuannya.')} />}
+            </View> : thread.map(message => <MessageView key={message.id} message={message}
+              canDecide={busy && !stopping && Boolean(turn.current && message.id.startsWith(`${turn.current.id}:`))}
+              onDecision={decide} />)}
+            {busy && <Text accessibilityLiveRegion="polite" style={ui.muted}>
+              {stopping ? 'Menghentikan…' : 'Agent bekerja…'}
+            </Text>}
+          </ScrollView>
+          <View style={styles.footer}>
+            {away && <Action label="Ke pesan terbaru" onPress={() => {
+              following.current = true;
+              setAway(false);
+              scroll.current?.scrollToEnd({animated: true});
+            }} />}
+            <PromptInput draft={draft} onChange={changeDraft} onSend={submit} onStop={stop} busy={busy}
+              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} />
+          </View>
+        </> : panel === 'pairing' ?
+          <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+            <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
+            <TextInput accessibilityLabel="Alamat relay" autoCapitalize="none" autoCorrect={false}
+              style={styles.field} value={host} onChangeText={setHost} placeholder="Alamat relay" placeholderTextColor={colors.secondary} />
+            <TextInput accessibilityLabel="Port" keyboardType="number-pad" style={styles.field}
+              value={port} onChangeText={setPort} placeholder="Port" placeholderTextColor={colors.secondary} />
+            <TextInput accessibilityLabel="Token relay" secureTextEntry autoCapitalize="none" autoCorrect={false}
+              style={styles.field} value={token} onChangeText={setToken}
+              placeholder={savedToken ? 'Token tersimpan' : 'Token relay'} placeholderTextColor={colors.secondary} />
+            <Action label={working ? 'Menghubungkan…' : 'Hubungkan'} primary disabled={working} onPress={pair} />
+            {mode === 'live' && <Action label="Putuskan koneksi" disabled={working} onPress={() => {
+              relay.disconnect();
+              setMode('offline');
+            }} />}
+            <Action label="Coba demo lokal" disabled={working} onPress={demo} />
+          </ScrollView> :
+          <ScrollView contentContainerStyle={styles.form}>
+            <Action label="Chat baru" primary disabled={working} onPress={() => {
+              resetConversation();
+              setError('');
+              setPanel('chat');
+            }} />
+            {working ? <Text style={ui.muted}>Memuat sesi…</Text> :
+              mode !== 'live' ? <Text style={ui.muted}>Hubungkan relay untuk membuka sesi dari server.</Text> :
+              sessions.length === 0 ? <Text style={ui.muted}>Belum ada sesi.</Text> :
+              sessions.map(item => <Action key={item.session_id}
+                label={item.title || item.working_dir || item.session_id} onPress={() => selectSession(item)} />)}
+          </ScrollView>}
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return <SafeAreaProvider><Chat /></SafeAreaProvider>;
+}
+
+const styles = StyleSheet.create({
+  safe: {flex: 1, backgroundColor: colors.bg},
+  layout: {flex: 1},
+  stretch: {flex: 1},
+  header: {flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12,
+    borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
+  heading: {flex: 1},
+  title: {color: colors.text, fontSize: 17, fontWeight: '700'},
+  empty: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingVertical: 32},
+  lead: {color: colors.text, fontSize: 25, fontWeight: '700', textAlign: 'center'},
+  choices: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8},
+  thread: {padding: 16, gap: 18, flexGrow: 1},
+  footer: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 6},
+  error: {padding: 12, color: colors.danger, backgroundColor: '#351e22'},
+  form: {padding: 16, gap: 12},
+  field: {borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.panel,
+    minHeight: 48, color: colors.text, paddingHorizontal: 13, fontSize: 16},
+});
