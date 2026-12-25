@@ -1,4 +1,4 @@
-# jcode-mobile React Native preview
+# jcode-mobile React Native
 
 Android client written in React Native and TypeScript. The chat layout adapts
 the Prompt Input, Chat, Message, Tool, and Confirmation patterns from
@@ -24,6 +24,6 @@ cd android
 ```
 
 The GitHub Actions workflow uploads a standalone APK with the JS bundle inside.
-Preview builds use the template debug key and the package
+These APKs use the template debug key and the package
 `com.azerostudio.jcodemobile.preview`, so the installed Compose app and its data
-can coexist. The preview has its own pairing configuration.
+can coexist. The React Native app has its own pairing configuration.
