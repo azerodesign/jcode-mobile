@@ -112,19 +112,21 @@ function MarkdownMessage({content, role}: {content: string; role: Message['role'
   })}</View>;
 }
 
-export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onAdd, onRemove, agentMode, onMode}: {
+export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onAdd, onAddFile, onRemove, agentMode, onMode, reduceMotion = false}: {
   draft: string; onChange: (value: string) => void; onSend: () => void; onStop: () => void;
   busy: boolean; disabled: boolean; canStop: boolean; attachments?: DraftAttachment[];
-  onAdd?: () => void; onRemove?: (uri: string) => void; agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void;
+  onAdd?: () => void; onAddFile?: () => void; onRemove?: (uri: string) => void; agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void; reduceMotion?: boolean;
 }) {
+  const systemReducedMotion = false;
+  const immediate = reduceMotion || systemReducedMotion;
   const height = useSharedValue(draft.split('\n').length > 3 ? 108 : draft.length > 70 ? 82 : 54);
-  height.value = withTiming(draft.split('\n').length > 3 ? 108 : draft.length > 70 ? 82 : 54, {duration: 160});
+  height.value = immediate ? (draft.split('\n').length > 3 ? 108 : draft.length > 70 ? 82 : 54) : withTiming(draft.split('\n').length > 3 ? 108 : draft.length > 70 ? 82 : 54, {duration: 160});
   const animatedInput = useAnimatedStyle(() => ({height: height.value}));
   return (
     <View style={styles.composer}>
       <View style={styles.composerTop}>
         <Pressable accessibilityRole="button" accessibilityLabel="Tambah foto atau file" onPress={onAdd} style={styles.addButton}><Text style={styles.addText}>＋</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Mode ${agentMode === 'plan' ? 'Plan' : 'Execute'}`} onPress={() => onMode?.(agentMode === 'plan' ? 'execute' : 'plan')} style={styles.modeChip}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Pilih mode, saat ini ${agentMode === 'plan' ? 'Plan' : 'Execute'}`} onPress={() => onMode?.(agentMode || 'execute')} style={styles.modeChip}>
           <Text style={styles.modeTextActive}>{agentMode === 'plan' ? 'Plan' : 'Execute'}⌄</Text>
         </Pressable>
       </View>

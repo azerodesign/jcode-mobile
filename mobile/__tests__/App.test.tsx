@@ -63,8 +63,9 @@ test('pairing preserves the relay error and can succeed when retried', async () 
       app = ReactTestRenderer.create(<App />);
     });
     const action = (label: string) => app.root.findAllByType(Action).find(button => button.props.label === label)!;
-    const connection = app.root.findAllByType(IconAction).find(button => button.props.label === 'Koneksi')!;
+    const connection = app.root.findAllByType(IconAction).find(button => button.props.label === 'Pengaturan')!;
     await act(async () => connection.props.onPress());
+    await act(async () => action('Pengaturan koneksi relay').props.onPress());
     const input = (label: string) => app.root.findAllByType(TextInput)
       .find(field => field.props.accessibilityLabel === label)!;
     await act(async () => input('Alamat relay').props.onChangeText('relay.example'));

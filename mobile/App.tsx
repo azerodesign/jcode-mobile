@@ -9,8 +9,11 @@ import * as relay from './src/relay';
 import type {Frame, Session} from './src/relay';
 import {launchImageLibrary} from 'react-native-image-picker';
 import {pick} from '@react-native-documents/picker';
+import {frameToChatEvents} from './src/ai-sdk-transport';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type ActiveTurn = {id: string; session?: string; segment: number};
+type Artifact = {id: string; sessionId?: string; name: string; summary: string; detail: string};
 type Pending = {resolve: (frame: Frame) => void; reject: (error: Error) => void};
 type Mode = 'offline' | 'demo' | 'live';
 type AgentMode = 'plan' | 'execute';
@@ -18,7 +21,7 @@ type AgentMode = 'plan' | 'execute';
 function Chat() {
   const [mode, setMode] = useState<Mode>('offline');
   const [server, setServer] = useState('');
-  const [panel, setPanel] = useState<'chat' | 'sessions' | 'pairing'>('chat');
+  const [panel, setPanel] = useState<'chat' | 'sessions' | 'pairing' | 'artifacts' | 'settings'>('chat');
   const [host, setHost] = useState('');
   const [port, setPort] = useState('7331');
   const [token, setToken] = useState('');
@@ -35,6 +38,8 @@ function Chat() {
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [agentMode, setAgentMode] = useState<AgentMode>('execute');
   const [fullApprove, setFullApprove] = useState(false);
+  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
+  const [reduceMotion, setReduceMotion] = useState(false);
   const turn = useRef<ActiveTurn | undefined>(undefined);
   const nextTurn = useRef(0);
   const pending = useRef(new Map<number, Pending>());
@@ -75,38 +80,35 @@ function Chat() {
     }
     const active = turn.current;
     if (!active?.session || (frame.session_id && frame.session_id !== active.session)) return;
-
-    switch (frame.ev) {
-      case 'text_delta':
-        if (frame.text) appendText(active, frame.text);
-        break;
-      case 'tool_start':
-        active.segment++;
-        setThread(items => [...items, {
-          id: `${active.id}:tool:${frame.call_id ?? active.segment}`,
-          role: 'tool', content: `Menjalankan ${frame.name || 'tool'}…`,
-        }]);
-        break;
-      case 'tool_done':
-        setThread(items => items.map(item => item.id === `${active.id}:tool:${frame.call_id ?? active.segment}`
-          ? {...item, content: `${frame.name || 'Tool'} selesai${frame.output ? '\n' + frame.output : ''}`}
-          : item));
-        break;
-      case 'permission_request':
-        if (!frame.request_id) break;
-        active.segment++;
-        setThread(items => {
-          const id = `${active.id}:approval:${frame.request_id}`;
-          return items.some(item => item.id === id) ? items : [...items, {
-            id, role: 'approval', content: frame.description || frame.tool_name || 'Izin tool',
-            requestId: frame.request_id,
-          }];
-        });
-        break;
-      case 'turn_done':
-        finish();
-        if (frame.success === false) setError('Tugas berhenti atau gagal.');
-        break;
+    for (const event of frameToChatEvents(frame, `${active.id}:text:${active.segment}`)) {
+      switch (event.type) {
+        case 'text-delta': appendText(active, event.delta); break;
+        case 'tool-input-start':
+          active.segment++;
+          setThread(items => [...items, {id: `${active.id}:tool:${event.toolCallId}`, role: 'tool', content: `Menjalankan ${event.toolName || 'tool'}…`}]);
+          break;
+        case 'tool-output-available':
+          setThread(items => items.map(item => item.id === `${active.id}:tool:${event.toolCallId}`
+            ? {...item, content: `${frame.name || 'Tool'} selesai${event.output ? '\n' + event.output : ''}`} : item));
+          if (event.output) setArtifacts(items => [...items, {id: `${active.id}:tool:${event.toolCallId}`,
+            sessionId: active.session, name: frame.path || frame.name || 'Output tool',
+            summary: 'Output tool diterima dari jcode', detail: event.output!}]);
+          break;
+        case 'approval-requested':
+          active.segment++;
+          setThread(items => {
+            const id = `${active.id}:approval:${event.requestId}`;
+            return items.some(item => item.id === id) ? items : [...items, {id, role: 'approval',
+              content: event.description || event.toolName || 'Izin tool', requestId: event.requestId}];
+          });
+          if (event.description) setArtifacts(items => [...items, {id: `${active.id}:approval:${event.requestId}`,
+            sessionId: active.session, name: frame.path || event.toolName || 'Perubahan',
+            summary: 'Diff atau referensi menunggu approval', detail: event.description!}]);
+          break;
+        case 'error': setError(event.error); finish(); break;
+        case 'finish': finish(); if (!event.success) setError('Tugas berhenti atau gagal.'); break;
+        case 'start': break;
+      }
     }
   }
 
@@ -123,12 +125,22 @@ function Chat() {
       setPort(config.port);
       setSavedToken(config.hasToken);
     }).catch(() => setError('Setelan koneksi gagal dibaca.'));
+    AsyncStorage.getItem('jcode.preferences').then(value => {
+      if (!value) return;
+      const preferences = JSON.parse(value) as {reduceMotion?: boolean; fullApprove?: boolean};
+      if (preferences.reduceMotion !== undefined) setReduceMotion(preferences.reduceMotion);
+      if (preferences.fullApprove !== undefined) setFullApprove(preferences.fullApprove);
+    }).catch(() => undefined);
     return () => {
       stopListening();
       relay.disconnect();
       requests.forEach(request => request.reject(new Error('Koneksi ditutup.')));
     };
   }, []);
+
+  useEffect(() => {
+    AsyncStorage.setItem('jcode.preferences', JSON.stringify({reduceMotion, fullApprove})).catch(() => undefined);
+  }, [reduceMotion, fullApprove]);
 
   function request(req: string, fields: Record<string, unknown> = {}): Promise<Frame> {
     const {id, written} = relay.send(req, fields);
@@ -279,7 +291,8 @@ function Chat() {
       const finalContent = agentMode === 'plan'
         ? `${content}\n\n[MODE: PLAN] Analyze and propose steps only. Do not modify files or run mutating tools.`
         : content;
-      await request('send_message', {session_id: active.session, content: finalContent, images, attachments: files});
+        const sendFrame = relay.send('send_message', {session_id: active.session, content: finalContent, images, attachments: files});
+        await sendFrame.written;
       setAttachments([]);
     } catch (reason) {
       if (turn.current !== active) return;
@@ -324,7 +337,8 @@ function Chat() {
     if (!active.session) return;
     setStopping(true);
     try {
-      await request('cancel', {session_id: active.session});
+      const cancelFrame = relay.send('cancel', {session_id: active.session});
+      await cancelFrame.written;
     } catch (reason) {
       setStopping(false);
       showError(reason);
@@ -359,8 +373,10 @@ function Chat() {
               <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{status}</Text>
             </View>
           </View>
-          {panel !== 'pairing' && <IconAction label="Koneksi" icon="⚙" disabled={busy || working}
-            onPress={() => {setError(''); setPanel('pairing');}} />}
+          {panel === 'chat' && <IconAction label="Artifacts" icon="▤" disabled={busy || working}
+            onPress={() => setPanel('artifacts')} />}
+          {panel === 'chat' && <IconAction label="Pengaturan" icon="⚙" disabled={busy || working}
+            onPress={() => setPanel('settings')} />}
         </View>
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         {panel === 'chat' ? <>
@@ -405,11 +421,36 @@ function Chat() {
             }} />}
             <PromptInput draft={draft} onChange={changeDraft} onSend={submit} onStop={stop} busy={busy}
               canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} attachments={attachments}
-              agentMode={agentMode} onMode={setAgentMode} onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
-              onAdd={() => addAttachment('photo')} />
+              agentMode={agentMode} onMode={() => Alert.alert('Mode agent', 'Pilih mode yang didukung jcode.', [
+                {text: 'Plan', onPress: () => setAgentMode('plan')},
+                {text: 'Execute', onPress: () => setAgentMode('execute')}, {text: 'Batal', style: 'cancel'},
+              ])} onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
+              onAdd={() => Alert.alert('Tambah lampiran', 'Pilih sumber lampiran.', [
+                {text: 'Foto', onPress: () => addAttachment('photo')},
+                {text: 'File', onPress: () => addAttachment('file')}, {text: 'Batal', style: 'cancel'},
+              ])} onAddFile={() => addAttachment('file')} reduceMotion={reduceMotion} />
             <View style={styles.attachmentActions}><Pressable accessibilityRole="button" accessibilityLabel="Pilih foto" onPress={() => addAttachment('photo')}><Text style={ui.muted}>Foto</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Pilih file" onPress={() => addAttachment('file')}><Text style={ui.muted}>File</Text></Pressable>{mode === 'live' && <Pressable accessibilityRole="button" accessibilityLabel="Izin agent" onPress={() => Alert.alert('Full approve', fullApprove ? 'Matikan izin penuh untuk giliran berikutnya?' : 'Izinkan agent menyetujui semua permintaan tool pada giliran berikutnya?', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])}><Text style={[ui.muted, fullApprove && styles.approveOn]}>{fullApprove ? 'Full approve aktif' : 'Full approve mati'}</Text></Pressable>}</View>
           </View>
-        </> : panel === 'pairing' ?
+        </> : panel === 'artifacts' ?
+          <ScrollView contentContainerStyle={styles.form}>
+            <Text style={styles.formTitle}>Artifacts</Text>
+            <Text style={ui.muted}>Hasil yang benar-benar diterima dari jcode, terkait sesi asal.</Text>
+            {artifacts.length === 0 ? <Text style={ui.muted}>Belum ada diff, referensi file, atau output tool.</Text> : artifacts.map(item => <View key={item.id} style={styles.artifactCard}>
+              <Text style={styles.artifactName}>{item.name}</Text><Text style={ui.muted}>{item.summary}</Text>
+              <Text selectable style={styles.artifactDetail}>{item.detail}</Text>
+              <Text style={styles.artifactSession}>Sesi: {item.sessionId || 'belum dibuat'}</Text>
+            </View>)}
+          </ScrollView> : panel === 'settings' ?
+          <ScrollView contentContainerStyle={styles.form}>
+            <Text style={styles.formTitle}>Pengaturan</Text>
+            <Text style={ui.muted}>Koneksi, preferensi chat, animasi, dan izin agent.</Text>
+            <Action label="Pengaturan koneksi relay" onPress={() => setPanel('pairing')} />
+            <Action label="Sesi dan riwayat" onPress={openSessions} />
+            <Action label="Artifacts sesi" onPress={() => setPanel('artifacts')} />
+            <Action label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} onPress={() => setReduceMotion(value => !value)} />
+            <Action label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])} />
+            <Text style={ui.muted}>Versi aplikasi 0.3.1 · React Native CLI · {status}</Text>
+          </ScrollView> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
             <Text style={styles.formTitle}>Hubungkan jcode</Text>
             <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
@@ -426,6 +467,7 @@ function Chat() {
               setMode('offline');
             }} />}
             <Action label="Coba demo lokal" disabled={working} onPress={demo} />
+            <Action label="Pengaturan chat dan animasi" disabled={working} onPress={() => setPanel('settings')} />
           </ScrollView> :
           <ScrollView contentContainerStyle={styles.form}>
             <Action label="Chat baru" primary disabled={working} onPress={() => {
@@ -476,4 +518,8 @@ const styles = StyleSheet.create({
   formTitle: {color: colors.text, fontSize: 23, fontWeight: '700'},
   field: {borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.panel,
     minHeight: 48, color: colors.text, paddingHorizontal: 13, fontSize: 16},
+  artifactCard: {gap: 6, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
+  artifactName: {color: colors.text, fontSize: 16, fontWeight: '700'},
+  artifactDetail: {color: colors.text, backgroundColor: colors.bg, borderRadius: 8, padding: 10, fontFamily: 'monospace', fontSize: 12, lineHeight: 18},
+  artifactSession: {color: colors.deepGreen, fontSize: 11},
 });

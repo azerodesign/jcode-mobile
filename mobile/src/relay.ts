@@ -16,6 +16,8 @@ export type Frame = {
   request_id?: string;
   call_id?: string;
   output?: string;
+  path?: string;
+  artifact?: {name?: string; path?: string; content?: string; kind?: string};
   success?: boolean;
 };
 
