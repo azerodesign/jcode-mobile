@@ -1026,13 +1026,13 @@ private fun SessionCard(state: AppState, s: SessionInfo) {
 private fun TaskBubble(t: TaskItem, compact: Boolean = false) {
     val running = t.status.contains("berjalan")
     Column(Modifier.fillMaxWidth().animateContentSize(tween(220))) {
-        // bubble user (kanan)
+        // User messages use a restrained bubble, like modern AI chat clients.
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Box(
-                Modifier.fillMaxWidth(0.88f)
-                    .clip(RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp))
-                    .background(Purple.copy(alpha = 0.30f))
-                    .padding(horizontal = 13.dp, vertical = 10.dp)
+                Modifier.fillMaxWidth(0.86f)
+                    .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                    .background(Color(0xFF2B2442))
+                    .padding(horizontal = 14.dp, vertical = 11.dp)
             ) {
                 Text(t.prompt, fontSize = 14.sp, color = Fg)
             }
@@ -1049,46 +1049,39 @@ private fun TaskBubble(t: TaskItem, compact: Boolean = false) {
             Text(relativeTime(t.id), fontSize = 11.sp, color = Faint)
         }
         Spacer(Modifier.height(8.dp))
-        // bubble agent (kiri)
-        Row(Modifier.fillMaxWidth()) {
+        // Assistant messages are open on the canvas, not trapped in a card.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Box(
-                Modifier.fillMaxWidth(0.94f)
-                    .clip(RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp))
-                    .background(Surface2)
-                    .padding(horizontal = 13.dp, vertical = 11.dp)
-            ) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SmallIcon(R.drawable.ic_terminal, Accent, 16)
-                        Spacer(Modifier.width(6.dp))
+                Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(Accent),
+                contentAlignment = Alignment.Center,
+            ) { SmallIcon(R.drawable.ic_terminal, Bg, 16) }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(t.agent, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Fg)
+                    Spacer(Modifier.width(7.dp))
+                    Text("· ${t.model}", fontSize = 11.sp, color = Faint)
+                    Spacer(Modifier.weight(1f))
+                    if (running) PulsingDot(Accent, pulsing = true, size = 7)
+                }
+                Spacer(Modifier.height(6.dp))
+                when {
+                    t.reply.isNotBlank() -> Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            t.agent, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Fg,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            t.reply, fontSize = 14.sp, color = Fg,
+                            lineHeight = 21.sp,
+                            maxLines = if (compact) 4 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        Spacer(Modifier.width(6.dp))
-                        TagChip(t.model, PurpleLight, mono = true)
-                        Spacer(Modifier.weight(1f))
-                        StatusChip(t.status, statusColor(t.status), pulsing = running)
+                        if (running) BlinkingCursor()
                     }
-                    Spacer(Modifier.height(8.dp))
-                    when {
-                        t.reply.isNotBlank() -> Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                t.reply, fontSize = 13.sp, color = Fg,
-                                maxLines = if (compact) 4 else Int.MAX_VALUE,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (running) BlinkingCursor()
-                        }
-                        running -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            PulsingDot(Accent, pulsing = true, size = 8)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Agent lagi kerja…", fontSize = 13.sp, color = Muted)
-                        }
-                        else -> Text("Belum ada balasan.", fontSize = 13.sp, color = Faint)
+                    running -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        PulsingDot(Accent, pulsing = true, size = 8)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Agent lagi kerja…", fontSize = 13.sp, color = Muted)
                     }
+                    else -> Text("Belum ada balasan.", fontSize = 13.sp, color = Faint)
                 }
             }
         }
@@ -1162,29 +1155,41 @@ private fun TaskScreen(state: AppState) {
     ) {
         item {
             Header(
-                state, "Kirim tugas",
+                state, if (state.attachedTitle.isNotEmpty()) state.attachedTitle else "Chat",
                 when {
                     state.connected && !state.demoMode ->
-                        "Nyambung ke ${state.serverName.ifEmpty { state.connLabel }}"
-                    state.demoMode -> "Mode demo lokal (mock) — bukan agent asli."
-                    else -> "Belum pairing — tugas jalan simulasi demo lokal."
+                        "${state.serverName.ifEmpty { "Jcode" }} · ${state.connLabel}"
+                    state.demoMode -> "Demo lokal · mock agent"
+                    else -> "Belum pairing · demo lokal"
                 },
             )
         }
         item {
-            Panel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SmallIcon(R.drawable.ic_link, if (state.attachedTitle.isNotEmpty()) Accent else Faint, 16)
+            Column {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface2)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SmallIcon(R.drawable.ic_link, if (state.attachedTitle.isNotEmpty()) Accent else Faint, 15)
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        if (state.attachedTitle.isNotEmpty()) "Sesi: ${state.attachedTitle}"
-                        else "Sesi baru dibuat pas kirim pertama",
-                        fontSize = 13.sp,
+                        if (state.attachedTitle.isNotEmpty()) "${state.attachedTitle} · aktif"
+                        else "Sesi baru dibuat saat pesan dikirim",
+                        fontSize = 12.sp,
                         color = if (state.attachedTitle.isNotEmpty()) Accent else Muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (state.busy) StatusChip("jalan", Accent, pulsing = true)
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(18.dp))
+                if (state.tasks.isEmpty()) {
+                    Text("Apa yang ingin kamu kerjakan?", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Fg)
+                    Spacer(Modifier.height(5.dp))
+                    Text("Tulis instruksi untuk agent. Jcode akan mengerjakannya di mesin yang terhubung.", fontSize = 13.sp, color = Muted)
+                    Spacer(Modifier.height(16.dp))
+                }
                 ChipRow("AGENT", listOf("jcode", "jcode (plan)", "jcode (review)"), agent) { agent = it }
                 Spacer(Modifier.height(10.dp))
                 ChipRow("MODEL", listOf("default", "cepat", "pinter", "hemat"), model) { model = it }
@@ -1193,8 +1198,8 @@ private fun TaskScreen(state: AppState) {
                     value = prompt, onValueChange = { prompt = it },
                     label = { Text("Tugas buat agent…") },
                     placeholder = { Text("cth: perbaiki error login, cek handler-nya") },
-                    modifier = Modifier.fillMaxWidth(), minLines = 3,
-                    shape = RoundedCornerShape(14.dp), colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth(), minLines = 4,
+                    shape = RoundedCornerShape(18.dp), colors = fieldColors(),
                 )
                 if (state.tasks.isEmpty() && prompt.isBlank()) {
                     Spacer(Modifier.height(10.dp))
@@ -1216,7 +1221,7 @@ private fun TaskScreen(state: AppState) {
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = prompt.isNotBlank(),
@@ -1224,8 +1229,8 @@ private fun TaskScreen(state: AppState) {
                             state.sendTask(prompt.trim(), agent, model)
                             prompt = ""
                         },
-                        modifier = Modifier.weight(1f).height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Accent, contentColor = Bg,
                             disabledContainerColor = Surface3, disabledContentColor = Faint,
@@ -1233,13 +1238,13 @@ private fun TaskScreen(state: AppState) {
                     ) {
                         SmallIcon(R.drawable.ic_send, if (prompt.isNotBlank()) Bg else Faint)
                         Spacer(Modifier.width(7.dp))
-                        Text("Kirim tugas", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Kirim", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                     OutlinedButton(
                         onClick = { state.stopCurrent() },
                         enabled = state.busy,
-                        modifier = Modifier.height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, if (state.busy) Red else Border),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = Red, disabledContentColor = Faint,
@@ -1250,7 +1255,7 @@ private fun TaskScreen(state: AppState) {
                         Text("Stop", fontWeight = FontWeight.Bold)
                     }
                 }
-                Spacer(Modifier.height(11.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PulsingDot(statusColor(state.agentStatus), pulsing = state.busy, size = 8)
                     Spacer(Modifier.width(7.dp))
