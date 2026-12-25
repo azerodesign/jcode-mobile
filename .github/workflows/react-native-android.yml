@@ -2,6 +2,7 @@ name: React Native Android APK
 
 on:
   push:
+    tags: ['v*-preview.*']
     paths:
       - 'mobile/**'
       - '.github/workflows/react-native-android.yml'
@@ -47,3 +48,27 @@ jobs:
           name: jcode-mobile-react-native-preview
           path: mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jcode-mobile-react-native-preview
+          path: release
+      - name: Publish verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          apk="release/jcode-mobile-${RELEASE_TAG}.apk"
+          mv release/app-release.apk "$apk"
+          gh release create "$RELEASE_TAG" "$apk" \
+            --verify-tag --prerelease \
+            --title "jcode-mobile ${RELEASE_TAG} · React Native" \
+            --notes-file mobile/docs/react-native-preview.md
