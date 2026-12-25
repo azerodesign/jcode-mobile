@@ -1,5 +1,14 @@
 ## v0.3.1
 
+## Working update
+
+- Composer memakai palet Obsidian jcode, tombol aksesibel, chip Plan/Execute,
+  lampiran foto/file dengan status, dan konfirmasi eksplisit untuk Full approve.
+- File attachment diteruskan sebagai base64 ke relay bersama session ID.
+- Adapter AI SDK UI stream protocol mendokumentasikan pemetaan delta, tool,
+  approval, error, finish, dan cancel tanpa mengganti bridge TCP.
+- VersionCode React Native dinaikkan menjadi 9 untuk update APK.
+
 - Markdown-aware assistant rendering with readable fenced code blocks.
 - Android keyboard resize keeps the prompt composer above the keyboard.
 - Pairing and streaming regression tests now wait for async turns correctly.

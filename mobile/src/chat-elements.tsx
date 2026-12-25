@@ -3,9 +3,10 @@ import {Image, Pressable, StyleSheet, Text, TextInput, View} from 'react-native'
 import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 
 export const colors = {
-  success: '#75d7ad',
-  bg: '#101113', panel: '#1b1d21', raised: '#24262b', border: '#373941',
-  text: '#f5f5f6', secondary: '#b4b5bf', accent: '#b5a5ff', danger: '#ffaca8',
+  success: '#A6FF45',
+  bg: '#0D1117', panel: '#1C242D', raised: '#26313C', border: '#34404D',
+  text: '#F2F5FA', secondary: '#A7B2C0', accent: '#7CFF24', danger: '#FF9D9D',
+  deepGreen: '#38B914',
 };
 
 export type Message = {
@@ -41,7 +42,7 @@ export function JcodeMark({large = false}: {large?: boolean}) {
     <View style={[styles.mark, large && styles.markLarge]}>
       <Image accessibilityIgnoresInvertColors accessible={false} resizeMode="contain"
         style={styles.markImage}
-        source={require('../android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png')} />
+        source={require('../assets/logo-jcodemobile.png')} />
     </View>
   );
 }
@@ -122,10 +123,10 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
   return (
     <View style={styles.composer}>
       <View style={styles.composerTop}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Tambah lampiran" onPress={onAdd} style={styles.addButton}><Text style={styles.addText}>＋</Text></Pressable>
-        <View style={styles.modeSwitch}>
-          {(['plan', 'execute'] as const).map(mode => <Pressable key={mode} onPress={() => onMode?.(mode)} style={[styles.mode, agentMode === mode && styles.modeActive]}><Text style={[styles.modeText, agentMode === mode && styles.modeTextActive]}>{mode === 'plan' ? 'Plan' : 'Execute'}</Text></Pressable>)}
-        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Tambah foto atau file" onPress={onAdd} style={styles.addButton}><Text style={styles.addText}>＋</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Mode ${agentMode === 'plan' ? 'Plan' : 'Execute'}`} onPress={() => onMode?.(agentMode === 'plan' ? 'execute' : 'plan')} style={styles.modeChip}>
+          <Text style={styles.modeTextActive}>{agentMode === 'plan' ? 'Plan' : 'Execute'}⌄</Text>
+        </Pressable>
       </View>
       {!!attachments.length && <View style={styles.attachments}>{attachments.map(item => <View key={item.uri} style={styles.attachment}>{item.type.startsWith('image/') ? <Image source={{uri: item.uri}} style={styles.thumb} /> : <Text style={styles.fileGlyph}>▣</Text>}<View style={styles.attachmentMeta}><Text numberOfLines={1} style={styles.attachmentName}>{item.name}</Text><Text style={styles.attachmentSize}>{item.status || `${Math.ceil(item.size / 1024)} KB`}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={`Hapus ${item.name}`} onPress={() => onRemove?.(item.uri)}><Text style={styles.remove}>×</Text></Pressable></View>)}</View>}
       <Animated.View style={animatedInput}><TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={onChange}
@@ -144,10 +145,10 @@ const styles = StyleSheet.create({
   iconPrimary: {backgroundColor: colors.accent},
   iconInactive: {backgroundColor: colors.raised},
   iconPressed: {opacity: 0.68},
-  icon: {fontSize: 24, lineHeight: 30, color: colors.text, textAlign: 'center', fontWeight: '600'},
+  icon: {fontSize: 24, lineHeight: 30, color: '#0D1117', textAlign: 'center', fontWeight: '700'},
   iconDisabled: {color: colors.secondary},
   primary: {backgroundColor: colors.accent},
-  primaryText: {color: '#17112a'},
+  primaryText: {color: '#0D1117'},
   disabled: {opacity: 0.45},
   user: {alignSelf: 'flex-end', maxWidth: '88%', backgroundColor: colors.raised, padding: 13, borderRadius: 18},
   assistant: {gap: 8, alignSelf: 'stretch', paddingVertical: 4},
@@ -167,8 +168,9 @@ const styles = StyleSheet.create({
   addButton: {width: 44, height: 44, borderRadius: 22, backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center'},
   addText: {color: colors.text, fontSize: 26},
   modeSwitch: {flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 16, padding: 2},
+  modeChip: {minHeight: 36, paddingHorizontal: 12, borderRadius: 14, justifyContent: 'center', backgroundColor: colors.accent},
   mode: {minHeight: 36, paddingHorizontal: 12, borderRadius: 14, justifyContent: 'center'},
-  modeActive: {backgroundColor: colors.accent}, modeText: {color: colors.secondary, fontSize: 12, fontWeight: '700'}, modeTextActive: {color: '#17112a'},
+  modeActive: {backgroundColor: colors.accent}, modeText: {color: colors.secondary, fontSize: 12, fontWeight: '700'}, modeTextActive: {color: '#0D1117', fontSize: 12, fontWeight: '700'},
   attachments: {gap: 6}, attachment: {flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.bg, borderRadius: 12, padding: 7},
   thumb: {width: 42, height: 42, borderRadius: 8}, fileGlyph: {width: 42, height: 42, textAlign: 'center', textAlignVertical: 'center', color: colors.accent, fontSize: 22},
   attachmentMeta: {flex: 1}, attachmentName: {color: colors.text, fontSize: 12, fontWeight: '600'}, attachmentSize: {color: colors.secondary, fontSize: 11}, remove: {color: colors.secondary, fontSize: 22, paddingHorizontal: 8},

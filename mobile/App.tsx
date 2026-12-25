@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
-  KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+  Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Action, colors, IconAction, JcodeMark, MessageView, PromptInput, ui} from './src/chat-elements';
@@ -272,15 +272,14 @@ function Chat() {
         drafts.current.delete(active.session);
         setSession(created.session);
       }
-      const unsupportedFiles = attachments.filter(item => !item.type.startsWith('image/'));
-      if (unsupportedFiles.length) {
-        throw new Error('Jcode API saat ini hanya menerima lampiran foto. File belum dikirim.');
-      }
       const images = attachments.filter(item => item.type.startsWith('image/') && item.base64).map(item => [item.type, item.base64] as [string, string]);
+      const files = attachments.filter(item => !item.type.startsWith('image/') && item.base64).map(item => ({
+        name: item.name, media_type: item.type, data: item.base64,
+      }));
       const finalContent = agentMode === 'plan'
         ? `${content}\n\n[MODE: PLAN] Analyze and propose steps only. Do not modify files or run mutating tools.`
         : content;
-      await request('send_message', {session_id: active.session, content: finalContent, images});
+      await request('send_message', {session_id: active.session, content: finalContent, images, attachments: files});
       setAttachments([]);
     } catch (reason) {
       if (turn.current !== active) return;
@@ -408,7 +407,7 @@ function Chat() {
               canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} attachments={attachments}
               agentMode={agentMode} onMode={setAgentMode} onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
               onAdd={() => addAttachment('photo')} />
-            <View style={styles.attachmentActions}><Pressable onPress={() => addAttachment('photo')}><Text style={ui.muted}>Foto</Text></Pressable><Pressable onPress={() => addAttachment('file')}><Text style={ui.muted}>File</Text></Pressable>{mode === 'live' && <Pressable onPress={() => setFullApprove(value => !value)}><Text style={[ui.muted, fullApprove && styles.approveOn]}>{fullApprove ? 'Full approve aktif' : 'Full approve mati'}</Text></Pressable>}</View>
+            <View style={styles.attachmentActions}><Pressable accessibilityRole="button" accessibilityLabel="Pilih foto" onPress={() => addAttachment('photo')}><Text style={ui.muted}>Foto</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Pilih file" onPress={() => addAttachment('file')}><Text style={ui.muted}>File</Text></Pressable>{mode === 'live' && <Pressable accessibilityRole="button" accessibilityLabel="Izin agent" onPress={() => Alert.alert('Full approve', fullApprove ? 'Matikan izin penuh untuk giliran berikutnya?' : 'Izinkan agent menyetujui semua permintaan tool pada giliran berikutnya?', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])}><Text style={[ui.muted, fullApprove && styles.approveOn]}>{fullApprove ? 'Full approve aktif' : 'Full approve mati'}</Text></Pressable>}</View>
           </View>
         </> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
