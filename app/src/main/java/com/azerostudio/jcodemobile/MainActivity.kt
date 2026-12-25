@@ -719,16 +719,22 @@ private fun TagChip(text: String, color: Color, mono: Boolean = false) {
 private fun Header(state: AppState, title: String, sub: String) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "jcode", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace, color = Fg,
-            )
-            Spacer(Modifier.width(7.dp))
             Box(
-                Modifier.clip(RoundedCornerShape(8.dp)).background(Purple)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) { Text("mobile", fontSize = 11.sp, color = Fg, fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.width(7.dp))
+                Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(Surface3),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_jcode_mark),
+                    contentDescription = "Logo Jcode",
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            Column {
+                Text("jcode", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Fg)
+                Text("remote agent", fontSize = 10.sp, color = Faint)
+            }
+            Spacer(Modifier.width(9.dp))
             when {
                 state.demoMode -> TagChip("DEMO LOKAL", Amber)
                 !state.connected -> TagChip("BELUM PAIRING", Amber)
