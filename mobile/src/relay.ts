@@ -1,6 +1,6 @@
 import {NativeEventEmitter, NativeModules} from 'react-native';
 
-type Fields = Record<string, string | number | boolean>;
+type Fields = Record<string, unknown>;
 export type Session = {session_id: string; title?: string; working_dir?: string};
 export type Frame = {
   ev: string;
@@ -25,6 +25,7 @@ export const loadPairing = (): Promise<{host: string; port: string; hasToken: bo
 export const connect = (host: string, port: number, token: string, reuse: boolean): Promise<string> =>
   native.connect(host, port, token, reuse);
 export const disconnect = () => native.disconnect();
+export const readFileBase64 = (uri: string): Promise<string> => native.readFileBase64(uri);
 
 let requestId = 1;
 export function listen(onFrame: (frame: Frame) => void, onClose: (message: string) => void) {

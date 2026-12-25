@@ -9,6 +9,18 @@ jest.setTimeout(15000);
 
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
+jest.mock('react-native-image-picker', () => ({launchImageLibrary: jest.fn()}));
+
+jest.mock('@react-native-documents/picker', () => ({pick: jest.fn()}));
+
+jest.mock('react-native-reanimated', () => ({
+  __esModule: true,
+  default: {View: 'Animated.View'},
+  useSharedValue: (value: number) => ({value}),
+  useAnimatedStyle: (factory: () => unknown) => factory(),
+  withTiming: (value: number) => value,
+}));
+
 jest.mock('../src/relay', () => ({
   listen: () => () => {},
   loadPairing: async () => ({host: '', port: '7331', hasToken: false}),

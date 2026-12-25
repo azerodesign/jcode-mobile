@@ -10,6 +10,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
 import org.json.JSONObject
+import android.util.Base64
 import java.io.BufferedWriter
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -50,6 +51,17 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
             putString("port", prefs.getString("port", "7331"))
             putBoolean("hasToken", secrets.get().isNotEmpty())
         })
+    }
+
+    @ReactMethod
+    fun readFileBase64(uri: String, promise: Promise) {
+        try {
+            val stream = context.contentResolver.openInputStream(android.net.Uri.parse(uri))
+                ?: throw IllegalStateException("File tidak bisa dibaca.")
+            stream.use { promise.resolve(Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
+        } catch (error: Exception) {
+            promise.reject("ATTACHMENT_READ", error.message ?: "File tidak bisa dibaca.")
+        }
     }
 
     @ReactMethod

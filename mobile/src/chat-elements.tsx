@@ -1,5 +1,6 @@
 import React from 'react';
 import {Image, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import Animated, {useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 
 export const colors = {
   success: '#75d7ad',
@@ -14,6 +15,8 @@ export type Message = {
   requestId?: string;
   decision?: string;
 };
+
+export type DraftAttachment = {uri: string; name: string; size: number; type: string; base64?: string; status?: string};
 
 export const ui = StyleSheet.create({
   text: {color: colors.text, fontSize: 16, lineHeight: 24},
@@ -108,14 +111,25 @@ function MarkdownMessage({content, role}: {content: string; role: Message['role'
   })}</View>;
 }
 
-export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop}: {
+export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onAdd, onRemove, agentMode, onMode}: {
   draft: string; onChange: (value: string) => void; onSend: () => void; onStop: () => void;
-  busy: boolean; disabled: boolean; canStop: boolean;
+  busy: boolean; disabled: boolean; canStop: boolean; attachments?: DraftAttachment[];
+  onAdd?: () => void; onRemove?: (uri: string) => void; agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void;
 }) {
+  const height = useSharedValue(draft.split('\n').length > 3 ? 108 : draft.length > 70 ? 82 : 54);
+  height.value = withTiming(draft.split('\n').length > 3 ? 108 : draft.length > 70 ? 82 : 54, {duration: 160});
+  const animatedInput = useAnimatedStyle(() => ({height: height.value}));
   return (
     <View style={styles.composer}>
-      <TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={onChange}
-        placeholder="Kirim pesan ke jcode…" placeholderTextColor={colors.secondary} style={styles.input} />
+      <View style={styles.composerTop}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Tambah lampiran" onPress={onAdd} style={styles.addButton}><Text style={styles.addText}>＋</Text></Pressable>
+        <View style={styles.modeSwitch}>
+          {(['plan', 'execute'] as const).map(mode => <Pressable key={mode} onPress={() => onMode?.(mode)} style={[styles.mode, agentMode === mode && styles.modeActive]}><Text style={[styles.modeText, agentMode === mode && styles.modeTextActive]}>{mode === 'plan' ? 'Plan' : 'Execute'}</Text></Pressable>)}
+        </View>
+      </View>
+      {!!attachments.length && <View style={styles.attachments}>{attachments.map(item => <View key={item.uri} style={styles.attachment}>{item.type.startsWith('image/') ? <Image source={{uri: item.uri}} style={styles.thumb} /> : <Text style={styles.fileGlyph}>▣</Text>}<View style={styles.attachmentMeta}><Text numberOfLines={1} style={styles.attachmentName}>{item.name}</Text><Text style={styles.attachmentSize}>{item.status || `${Math.ceil(item.size / 1024)} KB`}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={`Hapus ${item.name}`} onPress={() => onRemove?.(item.uri)}><Text style={styles.remove}>×</Text></Pressable></View>)}</View>}
+      <Animated.View style={animatedInput}><TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={onChange}
+        placeholder="Kirim pesan ke jcode…" placeholderTextColor={colors.secondary} style={styles.input} /></Animated.View>
       <IconAction label={busy ? 'Stop' : 'Kirim'} icon={busy ? '■' : '↑'} primary onPress={busy ? onStop : onSend}
         disabled={busy ? !canStop : disabled || !draft.trim()} />
     </View>
@@ -147,8 +161,17 @@ const styles = StyleSheet.create({
   removed: {backgroundColor: '#382226', color: colors.danger, fontFamily: 'monospace'},
   tool: {borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: 10},
   buttons: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8},
-  composer: {flexDirection: 'row', gap: 8, alignItems: 'flex-end', borderRadius: 22,
+  composer: {gap: 8, borderRadius: 22,
     borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panel, padding: 6},
-  input: {flex: 1, minHeight: 48, maxHeight: 120, paddingHorizontal: 11, paddingVertical: 12,
+  composerTop: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  addButton: {width: 44, height: 44, borderRadius: 22, backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center'},
+  addText: {color: colors.text, fontSize: 26},
+  modeSwitch: {flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 16, padding: 2},
+  mode: {minHeight: 36, paddingHorizontal: 12, borderRadius: 14, justifyContent: 'center'},
+  modeActive: {backgroundColor: colors.accent}, modeText: {color: colors.secondary, fontSize: 12, fontWeight: '700'}, modeTextActive: {color: '#17112a'},
+  attachments: {gap: 6}, attachment: {flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.bg, borderRadius: 12, padding: 7},
+  thumb: {width: 42, height: 42, borderRadius: 8}, fileGlyph: {width: 42, height: 42, textAlign: 'center', textAlignVertical: 'center', color: colors.accent, fontSize: 22},
+  attachmentMeta: {flex: 1}, attachmentName: {color: colors.text, fontSize: 12, fontWeight: '600'}, attachmentSize: {color: colors.secondary, fontSize: 11}, remove: {color: colors.secondary, fontSize: 22, paddingHorizontal: 8},
+  input: {width: '100%', minHeight: 48, maxHeight: 108, paddingHorizontal: 11, paddingVertical: 12,
     color: colors.text, fontSize: 16, lineHeight: 23, textAlignVertical: 'center'},
 });

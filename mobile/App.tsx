@@ -4,13 +4,16 @@ import {
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Action, colors, IconAction, JcodeMark, MessageView, PromptInput, ui} from './src/chat-elements';
-import type {Message} from './src/chat-elements';
+import type {DraftAttachment, Message} from './src/chat-elements';
 import * as relay from './src/relay';
 import type {Frame, Session} from './src/relay';
+import {launchImageLibrary} from 'react-native-image-picker';
+import {pick} from '@react-native-documents/picker';
 
 type ActiveTurn = {id: string; session?: string; segment: number};
 type Pending = {resolve: (frame: Frame) => void; reject: (error: Error) => void};
 type Mode = 'offline' | 'demo' | 'live';
+type AgentMode = 'plan' | 'execute';
 
 function Chat() {
   const [mode, setMode] = useState<Mode>('offline');
@@ -29,6 +32,9 @@ function Chat() {
   const [thread, setThread] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [away, setAway] = useState(false);
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [agentMode, setAgentMode] = useState<AgentMode>('execute');
+  const [fullApprove, setFullApprove] = useState(false);
   const turn = useRef<ActiveTurn | undefined>(undefined);
   const nextTurn = useRef(0);
   const pending = useRef(new Map<number, Pending>());
@@ -124,7 +130,7 @@ function Chat() {
     };
   }, []);
 
-  function request(req: string, fields: Record<string, string | number> = {}): Promise<Frame> {
+  function request(req: string, fields: Record<string, unknown> = {}): Promise<Frame> {
     const {id, written} = relay.send(req, fields);
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => settle(new Error('Relay belum merespons.')), 12_000);
@@ -149,6 +155,29 @@ function Chat() {
     following.current = true;
     setAway(false);
     setDraft(drafts.current.get(next?.session_id ?? (nextMode === 'demo' ? 'demo' : 'new')) ?? '');
+    setAttachments([]);
+  }
+
+  async function addAttachment(kind: 'photo' | 'file') {
+    try {
+      const picked = kind === 'photo'
+        ? (await launchImageLibrary({mediaType: 'photo', selectionLimit: 1})).assets?.[0]
+        : (await pick({allowMultiSelection: false}))[0];
+      if (!picked?.uri) return;
+      const pickedValue = picked as {uri: string; fileName?: string; name?: string; fileSize?: number; size?: number; type?: string};
+      const item: DraftAttachment = {
+        uri: pickedValue.uri,
+        name: pickedValue.fileName || pickedValue.name || 'lampiran',
+        size: pickedValue.fileSize || pickedValue.size || 0,
+        type: pickedValue.type || 'application/octet-stream',
+        status: 'Membaca…',
+      };
+      setAttachments(current => [...current, item]);
+      const base64 = await relay.readFileBase64(item.uri);
+      setAttachments(current => current.map(value => value.uri === item.uri ? {...value, base64, status: 'Siap dikirim'} : value));
+    } catch (reason) {
+      if ((reason as {code?: string})?.code !== 'DOCUMENT_PICKER_CANCELED') showError(reason);
+    }
   }
 
   async function pair() {
@@ -210,7 +239,7 @@ function Chat() {
 
   async function submit() {
     const content = draft.trim();
-    if (!content || turn.current || mode === 'offline') return;
+    if ((!content && !attachments.length) || turn.current || mode === 'offline') return;
 
     const active: ActiveTurn = {id: String(++nextTurn.current), session: session?.session_id, segment: 0};
     turn.current = active;
@@ -218,7 +247,8 @@ function Chat() {
     setError('');
     following.current = true;
     setAway(false);
-    setThread(items => [...items, {id: `${active.id}:user`, role: 'user', content}]);
+    const attachmentSummary = attachments.length ? `\n\n${attachments.map(item => `📎 ${item.name}`).join('\n')}` : '';
+    setThread(items => [...items, {id: `${active.id}:user`, role: 'user', content: `${content}${attachmentSummary}`}]);
     changeDraft('');
     if (mode === 'demo') {
       const chunks = ['Ini contoh balasan dari demo lokal. ', 'Permintaan lo: ', content];
@@ -235,14 +265,23 @@ function Chat() {
 
     try {
       if (!active.session) {
-        const created = await request('create_session');
+        const created = await request('create_session', agentMode === 'plan' ? {read_only: true} : {});
         if (!created.session?.session_id) throw new Error('Server tidak mengembalikan ID sesi.');
         if (turn.current !== active) return;
         active.session = created.session.session_id;
         drafts.current.delete(active.session);
         setSession(created.session);
       }
-      await request('send_message', {session_id: active.session, content});
+      const unsupportedFiles = attachments.filter(item => !item.type.startsWith('image/'));
+      if (unsupportedFiles.length) {
+        throw new Error('Jcode API saat ini hanya menerima lampiran foto. File belum dikirim.');
+      }
+      const images = attachments.filter(item => item.type.startsWith('image/') && item.base64).map(item => [item.type, item.base64] as [string, string]);
+      const finalContent = agentMode === 'plan'
+        ? `${content}\n\n[MODE: PLAN] Analyze and propose steps only. Do not modify files or run mutating tools.`
+        : content;
+      await request('send_message', {session_id: active.session, content: finalContent, images});
+      setAttachments([]);
     } catch (reason) {
       if (turn.current !== active) return;
       finish();
@@ -263,7 +302,7 @@ function Chat() {
     try {
       if (mode === 'live' && active.session && item.requestId) {
         await request('permission_response', {session_id: active.session,
-          request_id: item.requestId, decision: allow ? 'allow' : 'deny'});
+          request_id: item.requestId, decision: allow ? (fullApprove ? 'allow_always' : 'allow') : 'deny'});
       } else if (mode === 'demo') {
         active.segment++;
         appendText(active, allow ? 'Perubahan demo disetujui.' : 'Perubahan demo ditolak.');
@@ -366,7 +405,10 @@ function Chat() {
               scroll.current?.scrollToEnd({animated: true});
             }} />}
             <PromptInput draft={draft} onChange={changeDraft} onSend={submit} onStop={stop} busy={busy}
-              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} />
+              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} attachments={attachments}
+              agentMode={agentMode} onMode={setAgentMode} onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
+              onAdd={() => addAttachment('photo')} />
+            <View style={styles.attachmentActions}><Pressable onPress={() => addAttachment('photo')}><Text style={ui.muted}>Foto</Text></Pressable><Pressable onPress={() => addAttachment('file')}><Text style={ui.muted}>File</Text></Pressable>{mode === 'live' && <Pressable onPress={() => setFullApprove(value => !value)}><Text style={[ui.muted, fullApprove && styles.approveOn]}>{fullApprove ? 'Full approve aktif' : 'Full approve mati'}</Text></Pressable>}</View>
           </View>
         </> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
@@ -429,6 +471,7 @@ const styles = StyleSheet.create({
   choices: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8},
   thread: {padding: 16, gap: 18, flexGrow: 1},
   footer: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 6},
+  attachmentActions: {flexDirection: 'row', gap: 18, paddingHorizontal: 8}, approveOn: {color: colors.success, fontWeight: '700'},
   error: {padding: 12, color: colors.danger, backgroundColor: '#351e22'},
   form: {padding: 16, gap: 12},
   formTitle: {color: colors.text, fontSize: 23, fontWeight: '700'},
