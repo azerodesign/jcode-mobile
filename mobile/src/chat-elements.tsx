@@ -1,7 +1,8 @@
 import React from 'react';
-import {Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Image, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 
 export const colors = {
+  success: '#75d7ad',
   bg: '#101113', panel: '#1b1d21', raised: '#24262b', border: '#373941',
   text: '#f5f5f6', secondary: '#b4b5bf', accent: '#b5a5ff', danger: '#ffaca8',
 };
@@ -28,6 +29,29 @@ export function Action({label, onPress, primary, disabled}: {
     <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled}
       onPress={onPress} style={[ui.action, primary && styles.primary, disabled && styles.disabled]}>
       <Text style={[ui.actionText, primary && styles.primaryText]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function JcodeMark({large = false}: {large?: boolean}) {
+  return (
+    <View style={[styles.mark, large && styles.markLarge]}>
+      <Image accessibilityIgnoresInvertColors accessible={false} resizeMode="contain"
+        style={styles.markImage}
+        source={require('../android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png')} />
+    </View>
+  );
+}
+
+export function IconAction({label, icon, onPress, primary, disabled}: {
+  label: string; icon: string; onPress: () => void; primary?: boolean; disabled?: boolean;
+}) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label}
+      accessibilityState={{disabled}} disabled={disabled} onPress={onPress}
+      style={({pressed}) => [styles.iconAction, primary && styles.iconPrimary,
+        disabled && primary && styles.iconInactive, pressed && styles.iconPressed]}>
+      <Text style={[styles.icon, primary && styles.primaryText, disabled && styles.iconDisabled]}>{icon}</Text>
     </Pressable>
   );
 }
@@ -78,13 +102,22 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
     <View style={styles.composer}>
       <TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={onChange}
         placeholder="Kirim pesan ke jcode…" placeholderTextColor={colors.secondary} style={styles.input} />
-      <Action label={busy ? 'Stop' : 'Kirim'} primary onPress={busy ? onStop : onSend}
+      <IconAction label={busy ? 'Stop' : 'Kirim'} icon={busy ? '■' : '↑'} primary onPress={busy ? onStop : onSend}
         disabled={busy ? !canStop : disabled || !draft.trim()} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  mark: {width: 32, height: 32, borderRadius: 10, backgroundColor: '#090909', overflow: 'hidden'},
+  markLarge: {width: 68, height: 68, borderRadius: 20, borderWidth: 1, borderColor: colors.border},
+  markImage: {width: '100%', height: '100%'},
+  iconAction: {width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24},
+  iconPrimary: {backgroundColor: colors.accent},
+  iconInactive: {backgroundColor: colors.raised},
+  iconPressed: {opacity: 0.68},
+  icon: {fontSize: 24, lineHeight: 30, color: colors.text, textAlign: 'center', fontWeight: '600'},
+  iconDisabled: {color: colors.secondary},
   primary: {backgroundColor: colors.accent},
   primaryText: {color: '#17112a'},
   disabled: {opacity: 0.45},

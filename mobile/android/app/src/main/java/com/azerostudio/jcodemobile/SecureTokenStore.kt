@@ -35,12 +35,10 @@ class SecureTokenStore(context: Context) {
             prefs.edit().remove(KEY_CIPHERTEXT).apply()
             return
         }
-        val iv = ByteArray(IV_SIZE)
-        java.security.SecureRandom().nextBytes(iv)
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, key())
         val ciphertext = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
-        prefs.edit().putString(KEY_CIPHERTEXT, Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)).apply()
+        prefs.edit().putString(KEY_CIPHERTEXT, Base64.encodeToString(cipher.iv + ciphertext, Base64.NO_WRAP)).apply()
     }
 
     private fun key(): SecretKey {

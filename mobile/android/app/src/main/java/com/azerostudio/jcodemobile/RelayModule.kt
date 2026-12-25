@@ -13,6 +13,8 @@ import org.json.JSONObject
 import java.io.BufferedWriter
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
 
 class RelayPackage : ReactPackage {
@@ -55,33 +57,61 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
         val active = Connection()
         replaceConnection(active)
         Thread({
+            var ready = false
+            var error = "Relay tidak bisa dijangkau. Cek IP, port, dan jaringan privat di HP."
             try {
                 val secret = if (reuseToken) secrets.get() else token
-                active.socket.connect(InetSocketAddress(host, port), 8_000)
-                active.socket.soTimeout = 8_000
+                active.socket.connect(InetSocketAddress(host, port), 12_000)
+                active.socket.soTimeout = 12_000
                 val input = active.socket.getInputStream().bufferedReader(Charsets.UTF_8)
                 val output = active.socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 if (secret.isNotBlank()) {
+                    error = "Relay tidak membalas autentikasi. Cek apakah port ini milik jcode-relay."
                     output.write(JSONObject().put("auth", secret).toString())
                     output.newLine()
                     output.flush()
-                    check(JSONObject(input.readLine() ?: "{}").optString("ev") == "relay_ok")
+                    when (JSONObject(input.readLine() ?: "{}").optString("ev")) {
+                        "relay_ok" -> Unit
+                        "relay_denied" -> {
+                            error = "Token ditolak relay. Masukkan kembali token dari mesin yang menjalankan relay."
+                            throw IllegalStateException(error)
+                        }
+                        "error" -> {
+                            error = "Relay tidak bisa membuka API jcode. Cek jcode serve, API bridge, dan path jcode-api.sock."
+                            throw IllegalStateException(error)
+                        }
+                        else -> throw IllegalStateException(error)
+                    }
                 }
 
-                val hello = JSONObject().put("v", 1).put("req", "hello").put("id", 0)
+                error = if (secret.isBlank()) {
+                    "jcode tidak membalas handshake. Isi token jika memakai jcode-relay."
+                } else {
+                    "Relay menerima token, tetapi API jcode tidak menyelesaikan handshake."
+                }
+                val hello = JSONObject().put("v", 1).put("req", "hello").put("id", 1)
                     .put("min_version", 1).put("max_version", 1).put("client", "jcode-mobile/0.3.0")
                 output.write(hello.toString())
                 output.newLine()
                 output.flush()
-                val greeting = JSONObject(input.readLine() ?: "{}")
+                val greeting = generateSequence { input.readLine() }
+                    .take(32)
+                    .filter { it.isNotBlank() }
+                    .map { JSONObject(it) }
+                    .firstOrNull {
+                        val event = it.optString("ev")
+                        event == "hello_ok" || event == "error" || event == "relay_denied"
+                    } ?: throw IllegalStateException(error)
                 check(greeting.optString("ev") == "hello_ok")
 
                 synchronized(this) {
                     check(connection === active)
-                    secrets.put(secret)
+                    error = "Pairing berhasil, tetapi Android gagal menyimpan token. Coba lagi."
+                    if (!reuseToken) secrets.put(secret)
                     prefs.edit().putString("host", host).putString("port", port.toString()).apply()
                     active.writer = output
                     active.socket.soTimeout = 0
+                    ready = true
                     promise.resolve(greeting.optString("server", "jcode"))
                 }
                 while (true) {
@@ -89,9 +119,17 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                     emit(active, "jcodeFrame", line)
                 }
                 emit(active, "jcodeClosed", "Koneksi ke relay terputus.")
-            } catch (_: Exception) {
-                promise.reject("RELAY_CONNECTION", "Gagal terhubung. Periksa alamat, jaringan, dan token relay.")
-                emit(active, "jcodeClosed", "Koneksi ke relay terputus.")
+            } catch (cause: Exception) {
+                if (ready) {
+                    emit(active, "jcodeClosed", "Koneksi ke relay terputus.")
+                } else {
+                    val message = when (cause) {
+                        is UnknownHostException -> "Alamat relay tidak ditemukan. Cek IP atau nama host."
+                        is SocketTimeoutException -> "$error Waktu tunggu habis."
+                        else -> error
+                    }
+                    promise.reject("RELAY_CONNECTION", message)
+                }
             } finally {
                 runCatching { active.socket.close() }
                 synchronized(this) {

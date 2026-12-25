@@ -1,9 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
-  KeyboardAvoidingView, Platform, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+  KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
-import {Action, colors, MessageView, PromptInput, ui} from './src/chat-elements';
+import {Action, colors, IconAction, JcodeMark, MessageView, PromptInput, ui} from './src/chat-elements';
 import type {Message} from './src/chat-elements';
 import * as relay from './src/relay';
 import type {Frame, Session} from './src/relay';
@@ -160,6 +160,7 @@ function Chat() {
     setWorking(true);
     setError('');
     try {
+      if (mode === 'live') setMode('offline');
       const name = await relay.connect(host.trim(), number, token.trim(), savedToken && !token.trim());
       setServer(name);
       setMode('live');
@@ -307,15 +308,21 @@ function Chat() {
       <StatusBar barStyle="light-content" />
       <KeyboardAvoidingView style={styles.layout} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.header}>
-          <Action label={panel === 'chat' ? 'Sesi' : 'Kembali'} disabled={busy || working}
+          <IconAction label={panel === 'chat' ? 'Sesi' : 'Kembali'} icon={panel === 'chat' ? '☰' : '‹'}
+            disabled={busy || working}
             onPress={() => panel === 'chat' ? openSessions() : setPanel('chat')} />
+          <JcodeMark />
           <View style={styles.heading}>
             <Text numberOfLines={1} style={styles.title}>{panel === 'pairing' ? 'Koneksi' :
               panel === 'sessions' ? 'Riwayat sesi' : session?.title || 'Chat baru'}</Text>
-            <Text numberOfLines={1} style={ui.muted}>{status}</Text>
+            <View style={styles.status}>
+              <View style={[styles.dot, mode === 'live' && styles.liveDot,
+                mode === 'demo' && styles.demoDot]} />
+              <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{status}</Text>
+            </View>
           </View>
-          <Action label="Koneksi" disabled={busy || working || panel === 'pairing'}
-            onPress={() => {setError(''); setPanel('pairing');}} />
+          {panel !== 'pairing' && <IconAction label="Koneksi" icon="⚙" disabled={busy || working}
+            onPress={() => {setError(''); setPanel('pairing');}} />}
         </View>
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         {panel === 'chat' ? <>
@@ -330,12 +337,15 @@ function Chat() {
               if (following.current) scroll.current?.scrollToEnd({animated: false});
             }}>
             {thread.length === 0 ? <View style={styles.empty}>
-              <Text style={styles.lead}>Apa yang mau lo kerjain?</Text>
+              <JcodeMark large />
+              <Text style={styles.lead}>Mau kerjain apa?</Text>
+              <Text style={[ui.muted, styles.intro]}>{mode === 'offline' ?
+                'Hubungkan jcode di komputer lo untuk mulai.' :
+                mode === 'demo' ? 'Coba alur chat dan review perubahan.' : 'Tanyakan soal kode, tes, atau perubahan terakhir.'}</Text>
               {mode === 'offline' ? <View style={styles.choices}>
                 <Action label="Hubungkan relay" primary onPress={() => setPanel('pairing')} />
                 <Action label="Coba demo" onPress={demo} />
-              </View> : <Action label="Cek perubahan terakhir"
-                onPress={() => changeDraft('Review perubahan terakhir dan ringkas temuannya.')} />}
+              </View> : null}
             </View> : thread.map(message => <MessageView key={message.id} message={message}
               canDecide={busy && !stopping && Boolean(turn.current && message.id.startsWith(`${turn.current.id}:`))}
               onDecision={decide} />)}
@@ -344,6 +354,12 @@ function Chat() {
             </Text>}
           </ScrollView>
           <View style={styles.footer}>
+            {thread.length === 0 && mode !== 'offline' && !draft && <View style={styles.suggestions}>
+              {['Review perubahan', 'Ringkas hasil tes'].map(suggestion => (
+                <Pressable key={suggestion} accessibilityRole="button" onPress={() => changeDraft(suggestion)}
+                  style={styles.suggestion}><Text style={ui.muted}>{suggestion}</Text></Pressable>
+              ))}
+            </View>}
             {away && <Action label="Ke pesan terbaru" onPress={() => {
               following.current = true;
               setAway(false);
@@ -354,6 +370,7 @@ function Chat() {
           </View>
         </> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+            <Text style={styles.formTitle}>Hubungkan jcode</Text>
             <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
             <TextInput accessibilityLabel="Alamat relay" autoCapitalize="none" autoCorrect={false}
               style={styles.field} value={host} onChangeText={setHost} placeholder="Alamat relay" placeholderTextColor={colors.secondary} />
@@ -394,17 +411,27 @@ const styles = StyleSheet.create({
   safe: {flex: 1, backgroundColor: colors.bg},
   layout: {flex: 1},
   stretch: {flex: 1},
-  header: {flexDirection: 'row', alignItems: 'center', padding: 12, gap: 12,
+  header: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, gap: 8,
     borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
   heading: {flex: 1},
+  status: {flexDirection: 'row', alignItems: 'center', gap: 5},
+  statusText: {fontSize: 12, flexShrink: 1},
+  dot: {width: 6, height: 6, borderRadius: 3, backgroundColor: colors.secondary},
+  liveDot: {backgroundColor: colors.success},
+  demoDot: {backgroundColor: colors.accent},
   title: {color: colors.text, fontSize: 17, fontWeight: '700'},
   empty: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingVertical: 32},
-  lead: {color: colors.text, fontSize: 25, fontWeight: '700', textAlign: 'center'},
+  lead: {color: colors.text, fontSize: 28, fontWeight: '700', textAlign: 'center'},
+  intro: {textAlign: 'center', maxWidth: 300},
+  suggestions: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  suggestion: {borderColor: colors.border, borderWidth: 1, borderRadius: 24,
+    paddingHorizontal: 12, minHeight: 48, justifyContent: 'center'},
   choices: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8},
   thread: {padding: 16, gap: 18, flexGrow: 1},
   footer: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 6},
   error: {padding: 12, color: colors.danger, backgroundColor: '#351e22'},
   form: {padding: 16, gap: 12},
+  formTitle: {color: colors.text, fontSize: 23, fontWeight: '700'},
   field: {borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.panel,
     minHeight: 48, color: colors.text, paddingHorizontal: 13, fontSize: 16},
 });

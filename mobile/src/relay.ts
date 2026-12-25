@@ -26,7 +26,7 @@ export const connect = (host: string, port: number, token: string, reuse: boolea
   native.connect(host, port, token, reuse);
 export const disconnect = () => native.disconnect();
 
-let requestId = 0;
+let requestId = 1;
 export function listen(onFrame: (frame: Frame) => void, onClose: (message: string) => void) {
   const emitter = new NativeEventEmitter(native);
   const frame = emitter.addListener('jcodeFrame', (line: string) => {
