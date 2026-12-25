@@ -306,7 +306,7 @@ function Chat() {
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="light-content" />
-      <KeyboardAvoidingView style={styles.layout} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.layout} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={styles.header}>
           <IconAction label={panel === 'chat' ? 'Sesi' : 'Kembali'} icon={panel === 'chat' ? '☰' : '‹'}
             disabled={busy || working}

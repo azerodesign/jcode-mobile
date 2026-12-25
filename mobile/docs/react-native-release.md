@@ -1,4 +1,10 @@
-## v0.3.0
+## v0.3.1
+
+- Markdown-aware assistant rendering with readable fenced code blocks.
+- Android keyboard resize keeps the prompt composer above the keyboard.
+- Pairing and streaming regression tests now wait for async turns correctly.
+- Existing application ID and debug signing configuration are unchanged so the
+  APK remains an update for the React Native line.
 
 - Perbaikan penyimpanan token pairing di Android Keystore.
 - Pesan pairing membedakan relay tidak terjangkau, token ditolak, dan API jcode gagal terhubung.

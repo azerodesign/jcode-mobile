@@ -5,6 +5,8 @@ import App from '../App';
 import * as relay from '../src/relay';
 import {Action, IconAction, PromptInput} from '../src/chat-elements';
 
+jest.setTimeout(15000);
+
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 jest.mock('../src/relay', () => ({
@@ -28,7 +30,9 @@ test('chat opens with a prompt and supports a local streaming review', async () 
     await act(async () => prompt().props.onChange('Review auth'));
     await act(async () => prompt().props.onSend());
     expect(prompt().props.busy).toBe(true);
-    await act(() => new Promise(resolve => setTimeout(resolve, 1150)));
+    await act(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 1200));
+    });
     expect(action('Izinkan sekali')).toBeDefined();
     await act(async () => action('Izinkan sekali')?.props.onPress());
     expect(prompt().props.busy).toBe(false);

@@ -84,14 +84,28 @@ export function MessageView({message, onDecision, canDecide}: {
   }
   return (
     <View style={message.role === 'user' ? styles.user : styles.assistant}>
-      {message.role === 'user' ? <Text selectable style={ui.text}>{message.content}</Text> :
-        message.content.split(/```/).map((part, index) => (
-          <Text key={index} selectable style={[ui.text, index % 2 === 1 && styles.code]}>
-            {index % 2 === 1 ? part.replace(/^[\w-]*\n/, '').trimEnd() : part}
-          </Text>
-        ))}
+      <MarkdownMessage content={message.content} role={message.role} />
     </View>
   );
+}
+
+function MarkdownMessage({content, role}: {content: string; role: Message['role']}) {
+  if (role === 'user') return <Text selectable style={ui.text}>{content}</Text>;
+  const parts = content.split(/```/);
+  return <View style={styles.markdown}>{parts.map((part, index) => {
+    if (index % 2 === 1) {
+      const lines = part.split('\n');
+      const language = /^[\w#+.-]+$/.test(lines[0]?.trim() ?? '') ? lines.shift() : '';
+      return (
+        <View key={`code-${index}`} style={styles.codeBlock}>
+          {!!language && <Text style={styles.codeLanguage}>{language}</Text>}
+          <Text selectable style={styles.code}>{lines.join('\n').trimEnd()}</Text>
+        </View>
+      );
+    }
+    if (!part) return null;
+    return <Text key={`text-${index}`} selectable style={ui.text}>{part}</Text>;
+  })}</View>;
 }
 
 export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop}: {
@@ -123,7 +137,10 @@ const styles = StyleSheet.create({
   disabled: {opacity: 0.45},
   user: {alignSelf: 'flex-end', maxWidth: '88%', backgroundColor: colors.raised, padding: 13, borderRadius: 18},
   assistant: {gap: 8, alignSelf: 'stretch', paddingVertical: 4},
-  code: {fontFamily: 'monospace', backgroundColor: colors.panel, padding: 12, borderRadius: 10},
+  markdown: {gap: 10},
+  codeBlock: {backgroundColor: '#0b0d10', borderColor: colors.border, borderWidth: 1, borderRadius: 12, overflow: 'hidden'},
+  codeLanguage: {color: colors.secondary, fontSize: 12, fontFamily: 'monospace', paddingHorizontal: 12, paddingVertical: 7, backgroundColor: colors.panel},
+  code: {fontFamily: 'monospace', color: '#d7f7ef', fontSize: 14, lineHeight: 20, padding: 12},
   card: {gap: 5, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
   label: {color: colors.accent, fontWeight: '700', fontSize: 15},
   added: {backgroundColor: '#17352b', color: '#b1f2d3', fontFamily: 'monospace'},
