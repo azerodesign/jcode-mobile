@@ -1,5 +1,5 @@
 import React from 'react';
-import {TextInput} from 'react-native';
+import {Alert, TextInput} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
 import App from '../App';
 import * as relay from '../src/relay';
@@ -19,6 +19,7 @@ jest.mock('react-native-reanimated', () => ({
   useSharedValue: (value: number) => ({value}),
   useAnimatedStyle: (factory: () => unknown) => factory(),
   withTiming: (value: number) => value,
+  ReduceMotion: {System: 'system'},
 }));
 
 jest.mock('../src/relay', () => ({
@@ -79,5 +80,27 @@ test('pairing preserves the relay error and can succeed when retried', async () 
   } finally {
     if (app) await act(async () => app.unmount());
     connect.mockReset();
+  }
+});
+
+test('the attachment button opens the photo and file choices', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  let app: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      app = ReactTestRenderer.create(<App />);
+    });
+    const root = app!.root;
+    expect(root.findAllByProps({accessibilityLabel: 'Pilih foto'})).toHaveLength(0);
+    expect(root.findAllByProps({accessibilityLabel: 'Pilih file'})).toHaveLength(0);
+    const add = root.findAllByType(IconAction).find(button => button.props.label === 'Tambah lampiran')!;
+    const send = root.findAllByType(IconAction).find(button => button.props.label === 'Kirim')!;
+    expect(send.parent).toBe(add.parent);
+    expect(add.parent?.children.at(-1)).toBe(send);
+    await act(async () => add.props.onPress());
+    expect(alert.mock.calls[0][2]?.map(button => button.text)).toEqual(['Foto', 'File', 'Batal']);
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    alert.mockRestore();
   }
 });

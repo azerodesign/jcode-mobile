@@ -40,6 +40,7 @@ function Chat() {
   const [fullApprove, setFullApprove] = useState(false);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const turn = useRef<ActiveTurn | undefined>(undefined);
   const nextTurn = useRef(0);
   const pending = useRef(new Map<number, Pending>());
@@ -130,7 +131,7 @@ function Chat() {
       const preferences = JSON.parse(value) as {reduceMotion?: boolean; fullApprove?: boolean};
       if (preferences.reduceMotion !== undefined) setReduceMotion(preferences.reduceMotion);
       if (preferences.fullApprove !== undefined) setFullApprove(preferences.fullApprove);
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => setPreferencesReady(true));
     return () => {
       stopListening();
       relay.disconnect();
@@ -139,8 +140,9 @@ function Chat() {
   }, []);
 
   useEffect(() => {
+    if (!preferencesReady) return;
     AsyncStorage.setItem('jcode.preferences', JSON.stringify({reduceMotion, fullApprove})).catch(() => undefined);
-  }, [reduceMotion, fullApprove]);
+  }, [preferencesReady, reduceMotion, fullApprove]);
 
   function request(req: string, fields: Record<string, unknown> = {}): Promise<Frame> {
     const {id, written} = relay.send(req, fields);
@@ -171,6 +173,7 @@ function Chat() {
   }
 
   async function addAttachment(kind: 'photo' | 'file') {
+    let attachmentUri: string | undefined;
     try {
       const picked = kind === 'photo'
         ? (await launchImageLibrary({mediaType: 'photo', selectionLimit: 1})).assets?.[0]
@@ -184,10 +187,15 @@ function Chat() {
         type: pickedValue.type || 'application/octet-stream',
         status: 'Membaca…',
       };
-      setAttachments(current => [...current, item]);
+      attachmentUri = item.uri;
+      setAttachments(current => current.some(value => value.uri === item.uri) ? current : [...current, item]);
       const base64 = await relay.readFileBase64(item.uri);
       setAttachments(current => current.map(value => value.uri === item.uri ? {...value, base64, status: 'Siap dikirim'} : value));
     } catch (reason) {
+      if (attachmentUri) {
+        setAttachments(current => current.map(item => item.uri === attachmentUri
+          ? {...item, status: 'File gagal dibaca. Hapus dan pilih ulang.'} : item));
+      }
       if ((reason as {code?: string})?.code !== 'DOCUMENT_PICKER_CANCELED') showError(reason);
     }
   }
@@ -251,7 +259,8 @@ function Chat() {
 
   async function submit() {
     const content = draft.trim();
-    if ((!content && !attachments.length) || turn.current || mode === 'offline') return;
+    if ((!content && !attachments.length) || attachments.some(item => !item.base64) ||
+      turn.current || mode === 'offline') return;
 
     const active: ActiveTurn = {id: String(++nextTurn.current), session: session?.session_id, segment: 0};
     turn.current = active;
@@ -366,7 +375,8 @@ function Chat() {
           <JcodeMark />
           <View style={styles.heading}>
             <Text numberOfLines={1} style={styles.title}>{panel === 'pairing' ? 'Koneksi' :
-              panel === 'sessions' ? 'Riwayat sesi' : session?.title || 'Chat baru'}</Text>
+              panel === 'sessions' ? 'Riwayat sesi' : panel === 'artifacts' ? 'Artifacts' :
+              panel === 'settings' ? 'Pengaturan' : session?.title || 'Chat baru'}</Text>
             <View style={styles.status}>
               <View style={[styles.dot, mode === 'live' && styles.liveDot,
                 mode === 'demo' && styles.demoDot]} />
@@ -428,8 +438,8 @@ function Chat() {
               onAdd={() => Alert.alert('Tambah lampiran', 'Pilih sumber lampiran.', [
                 {text: 'Foto', onPress: () => addAttachment('photo')},
                 {text: 'File', onPress: () => addAttachment('file')}, {text: 'Batal', style: 'cancel'},
-              ])} onAddFile={() => addAttachment('file')} reduceMotion={reduceMotion} />
-            <View style={styles.attachmentActions}><Pressable accessibilityRole="button" accessibilityLabel="Pilih foto" onPress={() => addAttachment('photo')}><Text style={ui.muted}>Foto</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Pilih file" onPress={() => addAttachment('file')}><Text style={ui.muted}>File</Text></Pressable>{mode === 'live' && <Pressable accessibilityRole="button" accessibilityLabel="Izin agent" onPress={() => Alert.alert('Full approve', fullApprove ? 'Matikan izin penuh untuk giliran berikutnya?' : 'Izinkan agent menyetujui semua permintaan tool pada giliran berikutnya?', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])}><Text style={[ui.muted, fullApprove && styles.approveOn]}>{fullApprove ? 'Full approve aktif' : 'Full approve mati'}</Text></Pressable>}</View>
+              ])} reduceMotion={reduceMotion} />
+            {mode === 'live' && fullApprove && <Text style={styles.approveOn}>Full approve aktif</Text>}
           </View>
         </> : panel === 'artifacts' ?
           <ScrollView contentContainerStyle={styles.form}>
@@ -449,19 +459,22 @@ function Chat() {
             <Action label="Artifacts sesi" onPress={() => setPanel('artifacts')} />
             <Action label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} onPress={() => setReduceMotion(value => !value)} />
             <Action label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])} />
-            <Text style={ui.muted}>Versi aplikasi 0.3.1 · React Native CLI · {status}</Text>
+            <Text style={ui.muted}>Versi aplikasi 0.3.2 · React Native CLI · {status}</Text>
           </ScrollView> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-            <Text style={styles.formTitle}>Hubungkan jcode</Text>
+            <Text style={styles.formTitle}>Relay jcode</Text>
             <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
+            <Text style={styles.fieldLabel}>Alamat relay</Text>
             <TextInput accessibilityLabel="Alamat relay" autoCapitalize="none" autoCorrect={false}
               style={styles.field} value={host} onChangeText={setHost} placeholder="Alamat relay" placeholderTextColor={colors.secondary} />
+            <Text style={styles.fieldLabel}>Port</Text>
             <TextInput accessibilityLabel="Port" keyboardType="number-pad" style={styles.field}
               value={port} onChangeText={setPort} placeholder="Port" placeholderTextColor={colors.secondary} />
+            <Text style={styles.fieldLabel}>Token relay</Text>
             <TextInput accessibilityLabel="Token relay" secureTextEntry autoCapitalize="none" autoCorrect={false}
               style={styles.field} value={token} onChangeText={setToken}
               placeholder={savedToken ? 'Token tersimpan' : 'Token relay'} placeholderTextColor={colors.secondary} />
-            <Action label={working ? 'Menghubungkan…' : 'Hubungkan'} primary disabled={working} onPress={pair} />
+            <Action label={working ? 'Menghubungkan…' : mode === 'live' ? 'Sambungkan ulang' : 'Hubungkan'} primary disabled={working} onPress={pair} />
             {mode === 'live' && <Action label="Putuskan koneksi" disabled={working} onPress={() => {
               relay.disconnect();
               setMode('offline');
@@ -512,10 +525,11 @@ const styles = StyleSheet.create({
   choices: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8},
   thread: {padding: 16, gap: 18, flexGrow: 1},
   footer: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 6},
-  attachmentActions: {flexDirection: 'row', gap: 18, paddingHorizontal: 8}, approveOn: {color: colors.success, fontWeight: '700'},
+  approveOn: {color: colors.success, fontWeight: '700'},
   error: {padding: 12, color: colors.danger, backgroundColor: '#351e22'},
   form: {padding: 16, gap: 12},
   formTitle: {color: colors.text, fontSize: 23, fontWeight: '700'},
+  fieldLabel: {color: colors.text, fontSize: 14, fontWeight: '600'},
   field: {borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.panel,
     minHeight: 48, color: colors.text, paddingHorizontal: 13, fontSize: 16},
   artifactCard: {gap: 6, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
