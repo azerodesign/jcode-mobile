@@ -22,11 +22,12 @@ export type Frame = {
 };
 
 const native = NativeModules.JcodeRelay;
-export const loadPairing = (): Promise<{host: string; port: string; hasToken: boolean}> =>
+export const loadPairing = (): Promise<{host: string; port: string; hasToken: boolean; autoReconnect?: boolean}> =>
   native.loadPairing();
 export const connect = (host: string, port: number, token: string, reuse: boolean): Promise<string> =>
   native.connect(host, port, token, reuse);
 export const disconnect = () => native.disconnect();
+export const setAutoReconnect = (enabled: boolean) => native.setAutoReconnect(enabled);
 export const readFileBase64 = (uri: string): Promise<string> => native.readFileBase64(uri);
 
 let requestId = 1;

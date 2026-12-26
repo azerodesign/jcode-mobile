@@ -32,8 +32,9 @@ jest.mock('react-native-reanimated', () => {
 
 jest.mock('../src/relay', () => ({
   listen: () => () => {},
-  loadPairing: async () => ({host: '', port: '7331', hasToken: false}),
+  loadPairing: jest.fn(async () => ({host: '', port: '7331', hasToken: false})),
   disconnect: () => {},
+  setAutoReconnect: jest.fn(),
   connect: jest.fn(),
 }));
 
@@ -110,5 +111,35 @@ test('the attachment button opens the photo and file choices', async () => {
     expect(choices()).toHaveLength(0);
   } finally {
     if (app) await act(async () => app?.unmount());
+  }
+});
+
+test('launch reuses an enabled pairing and does not reconnect an explicitly disconnected relay', async () => {
+  const load = jest.mocked(relay.loadPairing);
+  const connect = jest.mocked(relay.connect);
+  const saved = {host: 'relay.example', port: '7331', hasToken: true};
+  load.mockResolvedValueOnce({...saved, autoReconnect: true})
+    .mockResolvedValueOnce({...saved, autoReconnect: false});
+  connect.mockResolvedValueOnce('jcode');
+
+  let app: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      app = ReactTestRenderer.create(<App />);
+    });
+    expect(connect).toHaveBeenCalledWith('relay.example', 7331, '', true);
+    expect(app!.root.findByType(PromptInput).props.disabled).toBe(false);
+    await act(async () => app!.unmount());
+    app = undefined;
+    connect.mockClear();
+
+    await act(async () => {
+      app = ReactTestRenderer.create(<App />);
+    });
+    expect(connect).not.toHaveBeenCalled();
+    expect(app!.root.findByType(PromptInput).props.disabled).toBe(true);
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    connect.mockReset();
   }
 });

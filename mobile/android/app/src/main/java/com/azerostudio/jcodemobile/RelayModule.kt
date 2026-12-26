@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 
 class RelayPackage : ReactPackage {
     override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
-        listOf(RelayModule(context))
+        listOf(RelayModule(context), AppUpdateModule(context))
 
     override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> =
         emptyList()
@@ -50,6 +50,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
             putString("host", prefs.getString("host", ""))
             putString("port", prefs.getString("port", "7331"))
             putBoolean("hasToken", secrets.get().isNotEmpty())
+            putBoolean("autoReconnect", prefs.getBoolean("auto_reconnect", true))
         })
     }
 
@@ -74,6 +75,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
             try {
                 val secret = if (reuseToken) secrets.get() else token
                 active.socket.connect(InetSocketAddress(host, port), 12_000)
+                active.socket.keepAlive = true
                 active.socket.soTimeout = 12_000
                 val input = active.socket.getInputStream().bufferedReader(Charsets.UTF_8)
                 val output = active.socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
@@ -169,6 +171,11 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun disconnect() = replaceConnection(null)
+
+    @ReactMethod
+    fun setAutoReconnect(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_reconnect", enabled).apply()
+    }
 
     @Synchronized
     private fun replaceConnection(next: Connection?) {

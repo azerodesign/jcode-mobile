@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
-  Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+  Alert, AppState, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import Animated, {FadeInDown, FadeOut, ReduceMotion} from 'react-native-reanimated';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
@@ -11,6 +11,8 @@ import type {Frame, Session} from './src/relay';
 import {launchImageLibrary} from 'react-native-image-picker';
 import {pick} from '@react-native-documents/picker';
 import {frameToChatEvents} from './src/ai-sdk-transport';
+import {checkAppUpdate, installAppUpdate} from './src/app-updates';
+import type {AppUpdate} from './src/app-updates';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type ActiveTurn = {id: string; session?: string; segment: number};
@@ -27,6 +29,14 @@ function Chat() {
   const [port, setPort] = useState('7331');
   const [token, setToken] = useState('');
   const [savedToken, setSavedToken] = useState(false);
+  const [reconnectWanted, setReconnectWanted] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [foreground, setForeground] = useState(AppState.currentState !== 'background');
+  const endpoint = useRef<{host: string; port: number} | undefined>(undefined);
+  const manualConnect = useRef(false);
+  const [update, setUpdate] = useState<AppUpdate>();
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState('');
   const [working, setWorking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -116,6 +126,8 @@ function Chat() {
 
   useEffect(() => {
     const requests = pending.current;
+    let mounted = true;
+    const appState = AppState.addEventListener('change', state => setForeground(state === 'active'));
     const stopListening = relay.listen(onFrame, message => {
       setMode('offline');
       setError(message);
@@ -123,8 +135,13 @@ function Chat() {
       requests.forEach(request => request.reject(new Error(message)));
     });
     relay.loadPairing().then(config => {
+      if (!mounted) return;
       setHost(config.host);
       setPort(config.port);
+      if (config.host && Number(config.port) > 0 && Number(config.port) <= 65535) {
+        endpoint.current = {host: config.host, port: Number(config.port)};
+        setReconnectWanted(config.autoReconnect !== false);
+      }
       setSavedToken(config.hasToken);
     }).catch(() => setError('Setelan koneksi gagal dibaca.'));
     AsyncStorage.getItem('jcode.preferences').then(value => {
@@ -134,6 +151,8 @@ function Chat() {
       if (preferences.fullApprove !== undefined) setFullApprove(preferences.fullApprove);
     }).catch(() => undefined).finally(() => setPreferencesReady(true));
     return () => {
+      mounted = false;
+      appState.remove();
       stopListening();
       relay.disconnect();
       requests.forEach(request => request.reject(new Error('Koneksi ditutup.')));
@@ -144,6 +163,102 @@ function Chat() {
     if (!preferencesReady) return;
     AsyncStorage.setItem('jcode.preferences', JSON.stringify({reduceMotion, fullApprove})).catch(() => undefined);
   }, [preferencesReady, reduceMotion, fullApprove]);
+
+  useEffect(() => {
+    const saved = endpoint.current;
+    if (!foreground || mode !== 'offline' || !reconnectWanted || !saved || manualConnect.current) return;
+
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    async function reconnect() {
+      if (cancelled || manualConnect.current || !saved) return;
+      setReconnecting(true);
+      try {
+        const name = await relay.connect(saved.host, saved.port, '', true);
+        if (cancelled || manualConnect.current) return;
+        setServer(name);
+        setMode('live');
+        setError('');
+      } catch (reason) {
+        if (cancelled) return;
+        showError(reason);
+        timer = setTimeout(reconnect, Math.min(30_000, 1500 * 2 ** Math.min(attempts++, 5)));
+      } finally {
+        if (!cancelled) setReconnecting(false);
+      }
+    }
+
+    reconnect();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [foreground, mode, reconnectWanted, working]);
+
+  useEffect(() => {
+    if (!foreground || mode !== 'live' || working) return;
+    let cancelled = false;
+
+    async function checkConnection() {
+      if (turn.current || manualConnect.current) return;
+      try {
+        await request('ping');
+      } catch {
+        if (cancelled || turn.current || manualConnect.current) return;
+        relay.disconnect();
+        setMode('offline');
+        setError('Koneksi ke relay terputus.');
+      }
+    }
+
+    const wake = setTimeout(checkConnection, 1000);
+    const heartbeat = setInterval(checkConnection, 25_000);
+    return () => {
+      cancelled = true;
+      clearTimeout(wake);
+      clearInterval(heartbeat);
+    };
+  }, [foreground, mode, working]);
+
+  function disconnectRelay() {
+    relay.disconnect();
+    relay.setAutoReconnect(false);
+    setReconnectWanted(false);
+    setReconnecting(false);
+    setMode('offline');
+  }
+
+  async function checkUpdate() {
+    setUpdateBusy(true);
+    setUpdate(undefined);
+    setUpdateStatus('Memeriksa GitHub Releases…');
+    try {
+      const available = await checkAppUpdate();
+      setUpdate(available);
+      setUpdateStatus(available ? `Versi ${available.version} tersedia.` : 'Versi aplikasi sudah terbaru.');
+    } catch (reason) {
+      setUpdateStatus(reason instanceof Error ? reason.message : 'Pemeriksaan pembaruan gagal.');
+    } finally {
+      setUpdateBusy(false);
+    }
+  }
+
+  async function installUpdate() {
+    if (!update) return;
+    setUpdateBusy(true);
+    setUpdateStatus('Mengunduh dan memeriksa APK…');
+    try {
+      const result = await installAppUpdate(update);
+      setUpdateStatus(result === 'permission'
+        ? 'Izinkan instalasi dari jcode-mobile di Android, lalu ketuk Unduh dan pasang lagi.'
+        : 'Lanjutkan di installer Android.');
+    } catch (reason) {
+      setUpdateStatus(reason instanceof Error ? reason.message : 'Pembaruan gagal.');
+    } finally {
+      setUpdateBusy(false);
+    }
+  }
 
   function request(req: string, fields: Record<string, unknown> = {}): Promise<Frame> {
     const {id, written} = relay.send(req, fields);
@@ -207,6 +322,9 @@ function Chat() {
       setError('Masukkan alamat relay dan port yang valid.');
       return;
     }
+    if (manualConnect.current) return;
+    manualConnect.current = true;
+    setReconnecting(false);
     setWorking(true);
     setError('');
     try {
@@ -214,6 +332,9 @@ function Chat() {
       const name = await relay.connect(host.trim(), number, token.trim(), savedToken && !token.trim());
       setServer(name);
       setMode('live');
+      endpoint.current = {host: host.trim(), port: number};
+      relay.setAutoReconnect(true);
+      setReconnectWanted(true);
       setSavedToken(savedToken || Boolean(token.trim()));
       setToken('');
       resetConversation(undefined, 'live');
@@ -221,6 +342,7 @@ function Chat() {
     } catch (reason) {
       showError(reason);
     } finally {
+      manualConnect.current = false;
       setWorking(false);
     }
   }
@@ -356,7 +478,7 @@ function Chat() {
   }
 
   function demo() {
-    relay.disconnect();
+    disconnectRelay();
     setMode('demo');
     setError('');
     resetConversation(undefined, 'demo');
@@ -367,7 +489,7 @@ function Chat() {
     if (panel !== 'chat') Keyboard.dismiss();
   }, [panel]);
 
-  const status = mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : 'Belum terhubung';
+  const status = mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : reconnecting ? 'Menyambungkan ulang…' : 'Belum terhubung';
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -466,7 +588,10 @@ function Chat() {
             <Action label="Artifacts sesi" onPress={() => setPanel('artifacts')} />
             <Action label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} onPress={() => setReduceMotion(value => !value)} />
             <Action label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])} />
-            <Text style={ui.muted}>Versi aplikasi 0.3.3 · React Native CLI · {status}</Text>
+            <Text style={ui.muted}>Versi aplikasi 0.3.4 · {status}</Text>
+            <Action label="Cek pembaruan" onPress={checkUpdate} disabled={updateBusy} />
+            {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
+            {update && <Action label="Unduh dan pasang" primary onPress={installUpdate} disabled={updateBusy} />}
           </ScrollView> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
             <Text style={styles.formTitle}>Relay jcode</Text>
@@ -483,10 +608,7 @@ function Chat() {
               style={styles.field} value={token} onChangeText={setToken}
               placeholder={savedToken ? 'Token tersimpan' : 'Token relay'} placeholderTextColor={colors.secondary} />
             <Action label={working ? 'Menghubungkan…' : mode === 'live' ? 'Sambungkan ulang' : 'Hubungkan'} primary disabled={working} onPress={pair} />
-            {mode === 'live' && <Action label="Putuskan koneksi" disabled={working} onPress={() => {
-              relay.disconnect();
-              setMode('offline');
-            }} />}
+            {reconnectWanted && <Action label="Putuskan koneksi" disabled={working} onPress={disconnectRelay} />}
             <Action label="Coba demo lokal" disabled={working} onPress={demo} />
             <Action label="Pengaturan chat dan animasi" disabled={working} onPress={() => setPanel('settings')} />
           </ScrollView> :
