@@ -126,6 +126,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                     active.writer = output
                     active.socket.soTimeout = 0
                     ready = true
+                    emit(active, "jcodeFrame", greeting.toString())
                     promise.resolve(greeting.optString("server", "jcode"))
                 }
                 while (true) {

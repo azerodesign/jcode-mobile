@@ -3,7 +3,7 @@ import {TextInput} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
 import App from '../App';
 import * as relay from '../src/relay';
-import {Action, IconAction, PromptInput, ToolActivity} from '../src/chat-elements';
+import {Action, IconAction, MenuRow, PromptInput, ToolActivity} from '../src/chat-elements';
 
 jest.setTimeout(15000);
 
@@ -15,7 +15,7 @@ jest.mock('@react-native-documents/picker', () => ({pick: jest.fn()}));
 
 jest.mock('../src/chat-icons', () => {
   const names = ['Activity', 'Archive', 'ArrowLeft', 'ArrowUp', 'Check', 'ChevronDown', 'ChevronRight',
-    'CircleAlert', 'FileText', 'Image', 'Menu', 'Plus', 'Settings', 'Square', 'Terminal', 'X'];
+    'CircleAlert', 'ClipboardList', 'Cpu', 'Download', 'Github', 'Play', 'Wifi', 'Zap', 'FileText', 'Image', 'Menu', 'Plus', 'Settings', 'Square', 'Terminal', 'X'];
   return Object.fromEntries(names.map(name => [name, name]));
 });
 
@@ -37,7 +37,8 @@ jest.mock('react-native-reanimated', () => {
 });
 
 jest.mock('../src/relay', () => ({
-  listen: () => () => {},
+  listen: jest.fn(() => () => {}),
+  send: jest.fn(),
   loadPairing: jest.fn(async () => ({host: '', port: '7331', hasToken: false})),
   disconnect: () => {},
   setAutoReconnect: jest.fn(),
@@ -81,7 +82,7 @@ test('pairing preserves the relay error and can succeed when retried', async () 
     const action = (label: string) => app.root.findAllByType(Action).find(button => button.props.label === label)!;
     const connection = app.root.findAllByType(IconAction).find(button => button.props.label === 'Pengaturan')!;
     await act(async () => connection.props.onPress());
-    await act(async () => action('Pengaturan koneksi relay').props.onPress());
+    await act(async () => app.root.findAllByType(MenuRow).find(row => row.props.label === 'Pengaturan koneksi relay')!.props.onPress());
     const input = (label: string) => app.root.findAllByType(TextInput)
       .find(field => field.props.accessibilityLabel === label)!;
     await act(async () => input('Alamat relay').props.onChangeText('relay.example'));
@@ -105,7 +106,7 @@ test('the attachment button opens the photo and file choices', async () => {
       app = ReactTestRenderer.create(<App />);
     });
     const root = app!.root;
-    const choices = () => root.findAllByType(Action).filter(button => ['Foto', 'File'].includes(button.props.label));
+    const choices = () => root.findAllByType(MenuRow).filter(button => ['Foto', 'File'].includes(button.props.label));
     expect(choices()).toHaveLength(0);
     const add = root.findAllByType(IconAction).find(button => button.props.label === 'Tambah lampiran')!;
     const send = root.findAllByType(IconAction).find(button => button.props.label === 'Kirim')!;
@@ -171,5 +172,45 @@ test('tool activity keeps raw output hidden until its row is opened', async () =
     expect(rendered()).toContain('search limit exceeded');
   } finally {
     await act(async () => tree.unmount());
+  }
+});
+
+test('model picker creates a session, lists models, and waits for set_model acknowledgement', async () => {
+  const load = jest.mocked(relay.loadPairing);
+  const connect = jest.mocked(relay.connect);
+  const listen = jest.mocked(relay.listen);
+  const send = jest.mocked(relay.send);
+  let deliver!: (frame: relay.Frame) => void;
+  let sequence = 0;
+  load.mockResolvedValueOnce({host: 'relay.example', port: '7331', hasToken: true});
+  connect.mockResolvedValueOnce('jcode');
+  listen.mockImplementationOnce(onFrame => {deliver = onFrame; return () => {};});
+  send.mockImplementation(req => {
+    const id = ++sequence;
+    const written = Promise.resolve().then(() => {
+      const replies: Record<string, relay.Frame> = {
+        create_session: {ev: 'attached', session: {session_id: 'session-1', title: 'Chat baru'}},
+        list_models: {ev: 'models', models: ['model-a', 'model-b'], current: 'model-a'},
+        set_model: {ev: 'ok'},
+        ping: {ev: 'pong'},
+      };
+      deliver({...replies[req], reply_to: id});
+    });
+    return {id, written};
+  });
+  let app: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await act(async () => {app = ReactTestRenderer.create(<App />);});
+    const button = app!.root.findAllByType(IconAction).find(item => item.props.label === 'Pilih model')!;
+    await act(async () => button.props.onPress());
+    expect(send).toHaveBeenCalledWith('list_models', {session_id: 'session-1'});
+    const next = app!.root.findAllByType(MenuRow).find(item => item.props.label === 'model-b')!;
+    await act(async () => next.props.onPress());
+    expect(send).toHaveBeenCalledWith('set_model', {session_id: 'session-1', model: 'model-b'});
+    expect(app!.root.findAllByType(IconAction).some(item => item.props.label === 'Model, saat ini model-b')).toBe(true);
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    send.mockReset();
+    connect.mockReset();
   }
 });

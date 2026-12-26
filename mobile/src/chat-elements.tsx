@@ -1,7 +1,8 @@
 import React, {useEffect, useState} from 'react';
-import {BackHandler, Image, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import {BackHandler, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Activity, Archive, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight,
-  CircleAlert, FileText, Image as ImageIcon, Menu, Plus, Settings, Square, Terminal, X} from './chat-icons';
+  CircleAlert, ClipboardList, Cpu, Download, Github, Play, Wifi, Zap, FileText, Image as ImageIcon, Menu, Plus, Settings, Square, Terminal, X} from './chat-icons';
+import {commandSuggestions, insertMention, mentionSuffix} from './composer-context';
 import Markdown from 'react-native-markdown-display';
 import Animated, {FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 
@@ -56,7 +57,9 @@ export function JcodeMark({large = false}: {large?: boolean}) {
 }
 
 const icons = {menu: Menu, back: ArrowLeft, artifacts: Archive, settings: Settings,
-  add: Plus, close: X, send: ArrowUp, stop: Square, photo: ImageIcon, file: FileText};
+  add: Plus, close: X, send: ArrowUp, stop: Square, photo: ImageIcon, file: FileText,
+  model: Cpu, plan: ClipboardList, execute: Play, github: Github, command: Terminal,
+  relay: Wifi, update: Download, motion: Zap};
 
 export function IconAction({label, icon, onPress, primary, disabled, animated = false, expanded}: {
   label: string; icon: keyof typeof icons; onPress: () => void; primary?: boolean; disabled?: boolean;
@@ -186,23 +189,57 @@ export function ToolActivity({messages, reduceMotion}: {messages: Message[]; red
   );
 }
 
-export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, active = true, reduceMotion = false}: {
+export function MenuRow({icon, label, detail, selected, onPress}: {
+  icon: keyof typeof icons; label: string; detail?: string; selected?: boolean; onPress: () => void;
+}) {
+  const Glyph = icons[icon];
+  return (
+    <Pressable accessibilityRole="button" accessibilityState={{selected}} onPress={onPress}
+      style={({pressed}) => [styles.menuRow, pressed && styles.menuPressed]}>
+      <View style={[styles.menuGlyph, selected && styles.menuGlyphSelected]}>
+        <Glyph size={19} color={selected ? colors.accent : colors.secondary} />
+      </View>
+      <View style={styles.activityBody}>
+        <Text style={styles.activityTitle} numberOfLines={1}>{label}</Text>
+        {!!detail && <Text style={ui.muted} numberOfLines={2}>{detail}</Text>}
+      </View>
+      {selected ? <Check size={18} color={colors.accent} /> : <ChevronRight size={17} color={colors.secondary} />}
+    </Pressable>
+  );
+}
+
+export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, onModels, activeModel, githubRepo, mentionPaths = [], allowRuntime = false, active = true, reduceMotion = false}: {
   draft: string; onChange: (value: string) => void; onSend: () => void; onStop: () => void;
   busy: boolean; disabled: boolean; canStop: boolean; attachments?: DraftAttachment[];
   onPick?: (kind: 'photo' | 'file') => void; onRemove?: (uri: string) => void;
   agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void;
-  active?: boolean; reduceMotion?: boolean;
+  onModels?: () => void; activeModel?: string; githubRepo?: string; mentionPaths?: string[];
+  allowRuntime?: boolean; active?: boolean; reduceMotion?: boolean;
 }) {
   const [menu, setMenu] = useState<'attachment' | 'mode'>();
+  const [dismissedDraft, setDismissedDraft] = useState<string>();
+  const slash = /^\/([^\s]*)$/.exec(draft)?.[1];
+  const mention = slash === undefined ? mentionSuffix(draft) : undefined;
+  const suggestions = active && !busy && !menu && dismissedDraft !== draft
+    ? slash !== undefined ? 'commands' : mention !== undefined ? 'mentions' : undefined
+    : undefined;
+  const shownMenu = menu ?? suggestions;
+  const commands = slash === undefined ? [] :
+    commandSuggestions(slash).filter(command => command.group === 'local' || allowRuntime);
+  const showGithub = mention !== undefined && githubRepo &&
+    (`github ${githubRepo}`.toLowerCase().includes(mention.toLowerCase()) ||
+      githubRepo.toLowerCase().includes(mention.toLowerCase()));
+
   useEffect(() => {
     if (!active || busy) setMenu(undefined);
-    if (!active || !menu || busy) return;
+    if (!active || !shownMenu || busy) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       setMenu(undefined);
+      setDismissedDraft(draft);
       return true;
     });
     return () => back.remove();
-  }, [active, busy, menu]);
+  }, [active, busy, shownMenu, draft]);
   const [inputHeight, setInputHeight] = useState(48);
   const height = useSharedValue(48);
   useEffect(() => {
@@ -215,23 +252,33 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
 
   return (
     <View style={styles.composer}>
-      {menu && <Animated.View key={menu} accessibilityViewIsModal
+      {shownMenu && <Animated.View key={shownMenu} collapsable={false}
         entering={reduceMotion ? undefined : FadeInDown.duration(170).reduceMotion(ReduceMotion.System)}
         exiting={reduceMotion ? undefined : FadeOutDown.duration(120).reduceMotion(ReduceMotion.System)}
-        style={styles.composerMenu}>
-        {menu === 'attachment' ? (
-          <>
-            <Action label="Foto" icon="photo" onPress={() => {setMenu(undefined); onPick?.('photo');}} />
-            <Action label="File" icon="file" onPress={() => {setMenu(undefined); onPick?.('file');}} />
-          </>
-        ) : (
-          <>
-            <Action label="Plan" primary={agentMode === 'plan'}
+        style={[styles.composerMenu, shownMenu !== 'attachment' && styles.wideMenu]}>
+        <ScrollView keyboardShouldPersistTaps="always" style={styles.menuScroll}>
+          {shownMenu === 'attachment' ? <>
+            <MenuRow label="Foto" icon="photo" onPress={() => {setMenu(undefined); onPick?.('photo');}} />
+            <MenuRow label="File" icon="file" onPress={() => {setMenu(undefined); onPick?.('file');}} />
+          </> : shownMenu === 'mode' ? <>
+            <MenuRow label="Plan" icon="plan" detail="Analisis dan susun langkah" selected={agentMode === 'plan'}
               onPress={() => {setMenu(undefined); onMode?.('plan');}} />
-            <Action label="Execute" primary={agentMode === 'execute'}
-              onPress={() => {setMenu(undefined); onMode?.('execute');}} />
-          </>
-        )}
+            <MenuRow label="Execute" icon="execute" detail="Kerjakan tugas dengan aturan izin sesi"
+              selected={agentMode === 'execute'} onPress={() => {setMenu(undefined); onMode?.('execute');}} />
+          </> : shownMenu === 'commands' ? (
+            commands.length ? commands.map(command => (
+              <MenuRow key={command.name} label={`/${command.name}`} icon="command" detail={command.label}
+                onPress={() => {const value = `/${command.name} `; setDismissedDraft(value); onChange(value);}} />
+            )) : <Text style={styles.menuHint}>Perintah tidak ditemukan.</Text>
+          ) : <>
+            {showGithub && <MenuRow icon="github" label={githubRepo} detail="Referensi repo GitHub"
+              onPress={() => onChange(insertMention(draft, `https://github.com/${githubRepo}`))} />}
+            {mentionPaths.map(path => <MenuRow key={path} icon="file" label={path} detail="File sesi"
+              onPress={() => onChange(insertMention(draft, `\`${path}\``))} />)}
+            {!showGithub && !mentionPaths.length &&
+              <Text style={styles.menuHint}>Ketik nama file sesi, atau tambahkan repo GitHub di Pengaturan.</Text>}
+          </>}
+        </ScrollView>
       </Animated.View>}
       <Animated.View style={styles.attachments}
         layout={reduceMotion ? undefined : LinearTransition.duration(165).reduceMotion(ReduceMotion.System)}>
@@ -260,12 +307,14 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
           accessibilityLabel={`Pilih mode, saat ini ${agentMode === 'plan' ? 'Plan' : 'Execute'}`}
           accessibilityState={{disabled: busy, expanded: menu === 'mode'}} disabled={busy}
           onPress={() => setMenu(current => current === 'mode' ? undefined : 'mode')} style={styles.modeButton}>
-          <Text numberOfLines={1} style={styles.modeChip}>
-            {agentMode === 'plan' ? 'Plan' : 'Exec'} ⌄
-          </Text>
+          <View style={styles.modeChip}>
+            {agentMode === 'plan' ? <ClipboardList size={15} color={colors.accent} />
+              : <Play size={15} color={colors.accent} />}
+            <ChevronDown size={12} color={colors.secondary} />
+          </View>
         </Pressable>}
         <Animated.View style={[styles.inputWrapper, animatedInput]}>
-          <TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={value => {setMenu(undefined); onChange(value);}}
+          <TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={value => {setMenu(undefined); setDismissedDraft(undefined); onChange(value);}}
             onFocus={() => setMenu(undefined)}
             onContentSizeChange={event => {
               setInputHeight(Math.max(48, Math.min(112, Math.ceil(event.nativeEvent.contentSize.height))));
@@ -273,6 +322,8 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
             scrollEnabled={inputHeight >= 112}
             placeholder="Kirim pesan ke jcode…" placeholderTextColor={colors.secondary} style={styles.input} />
         </Animated.View>
+        {onModels && <IconAction label={activeModel ? `Model, saat ini ${activeModel}` : 'Pilih model'}
+          icon="model" disabled={busy || disabled} onPress={onModels} />}
         <IconAction label={busy ? 'Stop' : 'Kirim'} icon={busy ? 'stop' : 'send'} primary animated={!reduceMotion} onPress={busy ? onStop : onSend}
           disabled={busy ? !canStop : disabled || hasPendingAttachments || (!draft.trim() && !attachments.length)} />
       </View>
@@ -329,8 +380,17 @@ const styles = StyleSheet.create({
     backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1},
   composerRow: {flexDirection: 'row', alignItems: 'flex-end', gap: 4},
   modeButton: {minHeight: 48, minWidth: 48, justifyContent: 'center'},
-  modeChip: {paddingHorizontal: 7, paddingVertical: 5, borderRadius: 10,
-    backgroundColor: colors.raised, color: colors.text, fontSize: 12, fontWeight: '700'},
+  modeChip: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3,
+    paddingVertical: 8, borderRadius: 12, backgroundColor: colors.raised},
+  wideMenu: {right: 0},
+  menuScroll: {maxHeight: 240},
+  menuRow: {flexDirection: 'row', alignItems: 'center', gap: 10, padding: 8, minHeight: 52},
+  menuPressed: {backgroundColor: colors.raised, borderRadius: 10},
+  menuGlyph: {width: 34, height: 34, borderRadius: 10, backgroundColor: colors.bg,
+    justifyContent: 'center', alignItems: 'center'},
+  menuGlyphSelected: {backgroundColor: colors.raised},
+  menuHint: {color: colors.secondary, padding: 12},
+
   inputWrapper: {flex: 1, minWidth: 0},
   attachments: {gap: 6}, attachment: {flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.bg, borderRadius: 12, padding: 7},
   thumb: {width: 42, height: 42, borderRadius: 8}, fileGlyph: {width: 42, height: 42, alignItems: 'center', justifyContent: 'center'},

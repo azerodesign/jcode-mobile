@@ -4,7 +4,7 @@ import {
 } from 'react-native';
 import Animated, {FadeInDown, FadeOut, ReduceMotion} from 'react-native-reanimated';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
-import {Action, colors, groupChatMessages, IconAction, JcodeMark, MessageView, PromptInput, ToolActivity, ui} from './src/chat-elements';
+import {Action, colors, groupChatMessages, IconAction, JcodeMark, MenuRow, MessageView, PromptInput, ToolActivity, ui} from './src/chat-elements';
 import type {DraftAttachment, Message} from './src/chat-elements';
 import * as relay from './src/relay';
 import type {Frame, Session} from './src/relay';
@@ -13,6 +13,7 @@ import {pick} from '@react-native-documents/picker';
 import {frameToChatEvents} from './src/ai-sdk-transport';
 import {checkAppUpdate, installAppUpdate} from './src/app-updates';
 import type {AppUpdate} from './src/app-updates';
+import {githubRepository, mentionSuffix, parseSlashCommand, requiresCommandConfirmation} from './src/composer-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type ActiveTurn = {id: string; session?: string; segment: number};
@@ -24,7 +25,7 @@ type AgentMode = 'plan' | 'execute';
 function Chat() {
   const [mode, setMode] = useState<Mode>('offline');
   const [server, setServer] = useState('');
-  const [panel, setPanel] = useState<'chat' | 'sessions' | 'pairing' | 'artifacts' | 'settings'>('chat');
+  const [panel, setPanel] = useState<'chat' | 'sessions' | 'pairing' | 'artifacts' | 'settings' | 'models'>('chat');
   const [host, setHost] = useState('');
   const [port, setPort] = useState('7331');
   const [token, setToken] = useState('');
@@ -47,6 +48,13 @@ function Chat() {
   const [draft, setDraft] = useState('');
   const [away, setAway] = useState(false);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [capabilities, setCapabilities] = useState<string[]>([]);
+  const [models, setModels] = useState<string[]>([]);
+  const [activeModels, setActiveModels] = useState<Record<string, string>>({});
+  const [modelSession, setModelSession] = useState<string>();
+  const [githubInput, setGithubInput] = useState('');
+  const [mentionPaths, setMentionPaths] = useState<string[]>([]);
+  const [artifactDetail, setArtifactDetail] = useState<string>();
   const [agentMode, setAgentMode] = useState<AgentMode>('execute');
   const [fullApprove, setFullApprove] = useState(false);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
@@ -87,6 +95,11 @@ function Chat() {
   }
 
   function onFrame(frame: Frame) {
+    if (frame.ev === 'hello_ok') setCapabilities(frame.capabilities ?? []);
+    if (frame.ev === 'model_info' && frame.session_id && frame.model) {
+      const {session_id: id, model} = frame;
+      setActiveModels(current => ({...current, [id]: model}));
+    }
     if (frame.reply_to !== undefined) {
       const request = pending.current.get(frame.reply_to);
       if (request) {
@@ -147,6 +160,7 @@ function Chat() {
     const appState = AppState.addEventListener('change', state => setForeground(state === 'active'));
     const stopListening = relay.listen(onFrame, message => {
       setMode('offline');
+      setCapabilities([]);
       setError(message);
       finish();
       requests.forEach(request => request.reject(new Error(message)));
@@ -163,9 +177,10 @@ function Chat() {
     }).catch(() => setError('Setelan koneksi gagal dibaca.'));
     AsyncStorage.getItem('jcode.preferences').then(value => {
       if (!value) return;
-      const preferences = JSON.parse(value) as {reduceMotion?: boolean; fullApprove?: boolean};
+      const preferences = JSON.parse(value) as {reduceMotion?: boolean; fullApprove?: boolean; githubInput?: string};
       if (preferences.reduceMotion !== undefined) setReduceMotion(preferences.reduceMotion);
       if (preferences.fullApprove !== undefined) setFullApprove(preferences.fullApprove);
+      if (typeof preferences.githubInput === 'string') setGithubInput(preferences.githubInput);
     }).catch(() => undefined).finally(() => setPreferencesReady(true));
     return () => {
       mounted = false;
@@ -178,8 +193,8 @@ function Chat() {
 
   useEffect(() => {
     if (!preferencesReady) return;
-    AsyncStorage.setItem('jcode.preferences', JSON.stringify({reduceMotion, fullApprove})).catch(() => undefined);
-  }, [preferencesReady, reduceMotion, fullApprove]);
+    AsyncStorage.setItem('jcode.preferences', JSON.stringify({reduceMotion, fullApprove, githubInput})).catch(() => undefined);
+  }, [preferencesReady, reduceMotion, fullApprove, githubInput]);
 
   useEffect(() => {
     const saved = endpoint.current;
@@ -244,6 +259,7 @@ function Chat() {
     setReconnectWanted(false);
     setReconnecting(false);
     setMode('offline');
+    setCapabilities([]);
   }
 
   async function checkUpdate() {
@@ -397,8 +413,147 @@ function Chat() {
     }
   }
 
+  const mentionQuery = mentionSuffix(draft);
+  useEffect(() => {
+    const id = session?.session_id;
+    setMentionPaths([]);
+    if (mode !== 'live' || busy || !id || !mentionQuery ||
+      mentionQuery.startsWith('github')) return;
+
+    let current = true;
+    const timer = setTimeout(() => {
+      request('find_files', {session_id: id, query: mentionQuery, limit: 6})
+        .then(frame => {
+          if (current && frame.ev === 'files' && Array.isArray(frame.paths)) {
+            setMentionPaths(frame.paths.filter(path => typeof path === 'string').slice(0, 6));
+          }
+        }).catch(() => undefined);
+    }, 250);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [mentionQuery, mode, busy, session?.session_id]);
+
+  async function ensureControlSession() {
+    if (session?.session_id) return session.session_id;
+    const reply = await request('create_session', agentMode === 'plan' ? {read_only: true} : {});
+    if (!reply.session?.session_id) throw new Error('jcode tidak mengembalikan ID sesi.');
+    drafts.current.set(reply.session.session_id, draft);
+    setSession(reply.session);
+    return reply.session.session_id;
+  }
+
+  async function openModels() {
+    setPanel('models');
+    setModels([]);
+    setModelSession(undefined);
+    setError('');
+    if (mode !== 'live') return;
+    setWorking(true);
+    try {
+      const id = await ensureControlSession();
+      const reply = await request('list_models', {session_id: id});
+      if (reply.ev !== 'models' || !Array.isArray(reply.models)) {
+        throw new Error('API jcode tidak mengembalikan daftar model.');
+      }
+      setModels(reply.models.filter(model => typeof model === 'string'));
+      if (reply.current) {
+        const current = reply.current;
+        setActiveModels(items => ({...items, [id]: current}));
+      }
+      setModelSession(id);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Daftar model gagal dimuat.');
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function selectModel(model: string) {
+    if (!modelSession || working) return;
+    setWorking(true);
+    setError('');
+    try {
+      const reply = await request('set_model', {session_id: modelSession, model});
+      if (reply.ev !== 'ok' && reply.ev !== 'model_info') {
+        throw new Error('jcode belum mengonfirmasi perubahan model.');
+      }
+      setActiveModels(items => ({...items, [modelSession]: reply.model || model}));
+      setPanel('chat');
+    } catch (reason) {
+      showError(reason);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  function runSlash(draftText: string) {
+    const {command, args} = parseSlashCommand(draftText);
+    if (!command) {
+      setError('Perintah tidak dikenal. Ketik / untuk melihat daftar.');
+      return;
+    }
+    if (command.group === 'local') {
+      changeDraft('');
+      setError('');
+      switch (command.name) {
+        case 'help':
+          setThread(items => [...items, {id: `help:${++nextTurn.current}`, role: 'assistant',
+            content: 'Ketik `/` untuk melihat perintah yang tersedia, atau `@` untuk menambahkan referensi.'}]);
+          break;
+        case 'model': openModels(); break;
+        case 'new': resetConversation(); setPanel('chat'); break;
+        case 'sessions': openSessions(); break;
+        case 'artifacts': setPanel('artifacts'); break;
+        case 'settings': setPanel('settings'); break;
+        case 'relay': setPanel('pairing'); break;
+        case 'plan': setAgentMode('plan'); break;
+        case 'execute': setAgentMode('execute'); break;
+      }
+      return;
+    }
+    if (mode !== 'live' || !capabilities.includes('runtime_commands')) {
+      setError('Bridge relay ini belum mendukung perintah runtime.');
+      return;
+    }
+    const execute = async () => {
+      setWorking(true);
+      setError('');
+      try {
+        const id = await ensureControlSession();
+        const reply = await request('runtime_command', {
+          session_id: id, command: command.name.replace(/-/g, '_'), args,
+        });
+        if (reply.ev !== 'runtime_command_result') throw new Error('Respons perintah tidak dikenali.');
+        changeDraft('', id);
+        following.current = true;
+        setAway(false);
+        setThread(items => [...items, {id: `command:${++nextTurn.current}`, role: 'assistant',
+          content: reply.message || `/${command.name} selesai.`}]);
+      } catch (reason) {
+        showError(reason);
+      } finally {
+        setWorking(false);
+      }
+    };
+    if (requiresCommandConfirmation(command.name, args)) {
+      Alert.alert(`Jalankan /${command.name}?`, command.label, [
+        {text: 'Batal', style: 'cancel'}, {text: 'Jalankan', onPress: execute},
+      ]);
+    } else {
+      execute();
+    }
+  }
+
   async function submit() {
     const content = draft.trim();
+    if (working) return;
+    if (/^\/[a-z][a-z0-9-]*(?:\s|$)/i.test(content) || content === '/') {
+      if (attachments.length) setError('Lepas lampiran sebelum menjalankan perintah.');
+      else if (!turn.current) runSlash(content);
+      return;
+    }
     if ((!content && !attachments.length) || attachments.some(item => !item.base64) ||
       turn.current || mode === 'offline') return;
 
@@ -506,6 +661,8 @@ function Chat() {
     if (panel !== 'chat') Keyboard.dismiss();
   }, [panel]);
 
+  const activeModel = session ? activeModels[session.session_id] : undefined;
+  const activeArtifact = artifacts.find(item => item.id === artifactDetail);
   const status = mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : reconnecting ? 'Menyambungkan ulang…' : 'Belum terhubung';
 
   return (
@@ -520,15 +677,15 @@ function Chat() {
           <View style={styles.heading}>
             <Text numberOfLines={1} style={styles.title}>{panel === 'pairing' ? 'Koneksi' :
               panel === 'sessions' ? 'Riwayat sesi' : panel === 'artifacts' ? 'Artifacts' :
-              panel === 'settings' ? 'Pengaturan' : session?.title || 'Chat baru'}</Text>
+              panel === 'settings' ? 'Pengaturan' : panel === 'models' ? 'Pilih model' : session?.title || 'Chat baru'}</Text>
             <View style={styles.status}>
               <View style={[styles.dot, mode === 'live' && styles.liveDot,
                 mode === 'demo' && styles.demoDot]} />
-              <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{status}</Text>
+              <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{activeModel && panel === 'chat' ? `${status} · ${activeModel}` : status}</Text>
             </View>
           </View>
           {panel === 'chat' && <IconAction label="Artifacts" icon="artifacts" disabled={busy || working}
-            onPress={() => setPanel('artifacts')} />}
+            onPress={() => {setArtifactDetail(undefined); setPanel('artifacts');}} />}
           {panel === 'chat' && <IconAction label="Pengaturan" icon="settings" disabled={busy || working}
             onPress={() => setPanel('settings')} />}
         </View>
@@ -582,8 +739,11 @@ function Chat() {
               scroll.current?.scrollToEnd({animated: !reduceMotion});
             }} />}
             <PromptInput draft={draft} onChange={changeDraft} onSend={submit} onStop={stop} busy={busy}
-              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} attachments={attachments}
+              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={working || (mode === 'offline' && !draft.trimStart().startsWith('/'))} attachments={attachments}
               agentMode={agentMode} onMode={setAgentMode} active={panel === 'chat'}
+              onModels={mode === 'live' && !working ? openModels : undefined} activeModel={activeModel}
+              allowRuntime={mode === 'live' && capabilities.includes('runtime_commands')}
+              githubRepo={githubRepository(githubInput)} mentionPaths={mentionPaths}
               onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
               onPick={addAttachment} reduceMotion={reduceMotion} />
             {mode === 'live' && fullApprove && <Text style={styles.approveOn}>Full approve aktif</Text>}
@@ -592,28 +752,62 @@ function Chat() {
         {panel !== 'chat' && <Animated.View key={panel} collapsable={false} style={styles.panelOverlay}
           entering={reduceMotion ? undefined : FadeInDown.duration(180).reduceMotion(ReduceMotion.System)}
           exiting={reduceMotion ? undefined : FadeOut.duration(100).reduceMotion(ReduceMotion.System)}>
-          {panel === 'artifacts' ?
+          {panel === 'models' ?
           <ScrollView contentContainerStyle={styles.form}>
-            <Text style={styles.formTitle}>Artifacts</Text>
-            <Text style={ui.muted}>Hasil yang benar-benar diterima dari jcode, terkait sesi asal.</Text>
-            {artifacts.length === 0 ? <Text style={ui.muted}>Belum ada diff, referensi file, atau output tool.</Text> : artifacts.map(item => <View key={item.id} style={styles.artifactCard}>
-              <Text style={styles.artifactName}>{item.name}</Text><Text style={ui.muted}>{item.summary}</Text>
-              <Text selectable style={styles.artifactDetail}>{item.detail}</Text>
-              <Text style={styles.artifactSession}>Sesi: {item.sessionId || 'belum dibuat'}</Text>
-            </View>)}
+            <Text style={ui.muted}>Model yang tersedia untuk sesi ini.</Text>
+            {working ? <Text style={ui.muted}>Memuat model…</Text> :
+              models.length === 0 ? <Text style={ui.muted}>Tidak ada model yang dilaporkan jcode.</Text> :
+              <View style={styles.settingsCard}>{models.map(model => <MenuRow key={model}
+                icon="model" label={model} selected={model === activeModel} onPress={() => selectModel(model)} />)}</View>}
+          </ScrollView> : panel === 'artifacts' ?
+          <ScrollView contentContainerStyle={styles.form}>
+            {activeArtifact ? <>
+              <MenuRow label="Semua artifacts" icon="back" onPress={() => setArtifactDetail(undefined)} />
+              <Text style={styles.formTitle}>{activeArtifact.name}</Text>
+              <Text style={ui.muted}>{activeArtifact.summary}{activeArtifact.sessionId ? ` · Sesi ${activeArtifact.sessionId}` : ''}</Text>
+              <Text selectable style={styles.artifactDetail}>{activeArtifact.detail}</Text>
+            </> : artifacts.length === 0 ? (
+              <View style={styles.settingsCard}>
+                <Text style={styles.formTitle}>Belum ada artifacts</Text>
+                <Text style={ui.muted}>Diff dan output tool akan muncul setelah diterima dari jcode.</Text>
+              </View>
+            ) : (
+              <View style={styles.settingsCard}>{artifacts.map(item => <MenuRow key={item.id}
+                icon="artifacts" label={item.name} detail={item.summary} onPress={() => setArtifactDetail(item.id)} />)}</View>
+            )}
           </ScrollView> : panel === 'settings' ?
-          <ScrollView contentContainerStyle={styles.form}>
-            <Text style={styles.formTitle}>Pengaturan</Text>
-            <Text style={ui.muted}>Koneksi, preferensi chat, animasi, dan izin agent.</Text>
-            <Action label="Pengaturan koneksi relay" onPress={() => setPanel('pairing')} />
-            <Action label="Sesi dan riwayat" onPress={openSessions} />
-            <Action label="Artifacts sesi" onPress={() => setPanel('artifacts')} />
-            <Action label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} onPress={() => setReduceMotion(value => !value)} />
-            <Action label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])} />
-            <Text style={ui.muted}>Versi aplikasi 0.3.5 · {status}</Text>
-            <Action label="Cek pembaruan" onPress={checkUpdate} disabled={updateBusy} />
-            {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
-            {update && <Action label="Unduh dan pasang" primary onPress={installUpdate} disabled={updateBusy} />}
+          <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+            <Text style={styles.fieldLabel}>Koneksi dan sesi</Text>
+            <View style={styles.settingsCard}>
+              <MenuRow label="Pengaturan koneksi relay" icon="relay" detail={status} onPress={() => setPanel('pairing')} />
+              <MenuRow label="Sesi dan riwayat" icon="menu" onPress={openSessions} />
+              <MenuRow label="Artifacts sesi" icon="artifacts" onPress={() => {setArtifactDetail(undefined); setPanel('artifacts');}} />
+            </View>
+            <Text style={styles.fieldLabel}>Konteks GitHub</Text>
+            <View style={styles.settingsCard}>
+              <TextInput accessibilityLabel="Repo GitHub untuk mention" autoCapitalize="none" autoCorrect={false}
+                style={styles.field} value={githubInput} onChangeText={setGithubInput}
+                placeholder="owner/repo atau URL GitHub" placeholderTextColor={colors.secondary} />
+              <Text style={ui.muted}>{githubInput && !githubRepository(githubInput)
+                ? 'Masukkan nama repo dalam format owner/repo.'
+                : 'Repo ini muncul di menu @ sebagai link untuk agent.'}</Text>
+            </View>
+            <Text style={styles.fieldLabel}>Preferensi</Text>
+            <View style={styles.settingsCard}>
+              <MenuRow label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} icon="motion"
+                onPress={() => setReduceMotion(value => !value)} />
+              <MenuRow label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} icon="execute"
+                onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [
+                  {text: 'Batal', style: 'cancel'},
+                  {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)},
+                ])} />
+            </View>
+            <Text style={styles.fieldLabel}>Aplikasi · 0.3.6</Text>
+            <View style={styles.settingsCard}>
+              <Action label="Cek pembaruan" icon="update" onPress={checkUpdate} disabled={updateBusy} />
+              {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
+              {update && <Action label="Unduh dan pasang" primary icon="update" onPress={installUpdate} disabled={updateBusy} />}
+            </View>
           </ScrollView> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
             <Text style={styles.formTitle}>Relay jcode</Text>
@@ -687,8 +881,6 @@ const styles = StyleSheet.create({
   fieldLabel: {color: colors.text, fontSize: 14, fontWeight: '600'},
   field: {borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.panel,
     minHeight: 48, color: colors.text, paddingHorizontal: 13, fontSize: 16},
-  artifactCard: {gap: 6, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
-  artifactName: {color: colors.text, fontSize: 16, fontWeight: '700'},
+  settingsCard: {gap: 5, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 10},
   artifactDetail: {color: colors.text, backgroundColor: colors.bg, borderRadius: 8, padding: 10, fontFamily: 'monospace', fontSize: 12, lineHeight: 18},
-  artifactSession: {color: colors.deepGreen, fontSize: 11},
 });

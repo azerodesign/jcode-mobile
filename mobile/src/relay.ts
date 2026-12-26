@@ -6,6 +6,12 @@ export type Frame = {
   ev: string;
   reply_to?: number;
   session_id?: string;
+  capabilities?: string[];
+  current?: string;
+  model?: string;
+  models?: string[];
+  paths?: string[];
+  message?: string;
   sessions?: Session[];
   session?: Session;
   messages?: {role: string; content: string}[];

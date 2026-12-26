@@ -1,10 +1,16 @@
-## jcode-mobile v0.3.5
+## jcode-mobile v0.3.6
 
-- Pemanggilan tool berturut-turut tampil sebagai kartu aktivitas ringkas,
-  dengan ringkasan status dan output per tool yang bisa dibuka.
-- Ikon Lucide untuk navigasi, composer, lampiran, dan aktivitas tool.
-- Transisi detail aktivitas mengikuti Reduce Motion. Animasi composer,
-  sambung ulang relay, dan pembaruan dari Pengaturan tetap tersedia.
+- Composer punya tombol model yang membaca katalog jcode dan menerapkan
+  pilihan lewat API sesi. Model aktif tampil di header.
+- Plan dan Execute punya ikon, indikator pilihan aktif, dan penjelasan mode.
+- Ketik `/` untuk membuka aksi lokal dan perintah runtime yang diekspos
+  bridge, lalu kirim untuk menjalankannya. Perintah runtime yang dapat
+  mengubah pengaturan atau menjalankan pekerjaan meminta konfirmasi.
+- Ketik `@` untuk menyisipkan path file dari sesi aktif atau link repo
+  GitHub yang ditetapkan di Pengaturan.
+- Pengaturan dibagi menurut fungsi. Artifacts punya daftar dan tampilan
+  detail yang menyertakan sesi asal.
 
-APK Android dibangun melalui GitHub Actions. Tampilan dan animasi di HP
-belum diverifikasi.
+Dukungan model, pencarian file, dan perintah runtime mengikuti API bridge.
+Perintah khusus terminal dan integrasi akun GitHub tidak tersedia lewat
+menu mobile. APK Android dibangun lewat GitHub Actions.
