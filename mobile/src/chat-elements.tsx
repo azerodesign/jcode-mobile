@@ -1,8 +1,9 @@
 import React, {useEffect, useState} from 'react';
 import {BackHandler, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Activity, Archive, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight,
-  CircleAlert, ClipboardList, Cpu, Download, Github, Play, Wifi, Zap, FileText, Image as ImageIcon, Menu, Plus, Settings, Square, Terminal, X} from './chat-icons';
+  CircleAlert, ClipboardList, Copy, Cpu, ShieldCheck, Download, Github, Play, Wifi, Zap, FileText, Image as ImageIcon, Menu, Plus, Settings, Square, Terminal, X} from './chat-icons';
 import {commandSuggestions, insertMention, mentionSuffix} from './composer-context';
+import {copyText} from './relay';
 import Markdown from 'react-native-markdown-display';
 import Animated, {FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 
@@ -59,7 +60,7 @@ export function JcodeMark({large = false}: {large?: boolean}) {
 const icons = {menu: Menu, back: ArrowLeft, artifacts: Archive, settings: Settings,
   add: Plus, close: X, send: ArrowUp, stop: Square, photo: ImageIcon, file: FileText,
   model: Cpu, plan: ClipboardList, execute: Play, github: Github, command: Terminal,
-  relay: Wifi, update: Download, motion: Zap};
+  relay: Wifi, update: Download, motion: Zap, copy: Copy};
 
 export function IconAction({label, icon, onPress, primary, disabled, animated = false, expanded}: {
   label: string; icon: keyof typeof icons; onPress: () => void; primary?: boolean; disabled?: boolean;
@@ -86,33 +87,47 @@ export function IconAction({label, icon, onPress, primary, disabled, animated = 
 export function MessageView({message, onDecision, canDecide}: {
   message: Message; onDecision: (id: string, allow: boolean) => void; canDecide: boolean;
 }) {
+  const [showDiff, setShowDiff] = useState(false);
   if (message.role === 'approval') {
+    const lines = message.content.split('\n');
+    const additions = lines.filter(line => line.startsWith('+') && !line.startsWith('+++')).length;
+    const deletions = lines.filter(line => line.startsWith('-') && !line.startsWith('---')).length;
+    const hasDiff = additions > 0 || deletions > 0;
+    const file = lines.find(line => line.startsWith('+++ '))?.slice(4).replace(/^b\//, '');
+    const summary = file || lines.find(line => line.trim()) || 'Perubahan dari jcode';
     return (
       <View style={styles.card}>
-        <Text style={styles.label}>Izin diperlukan</Text>
-        {message.content.split('\n').map((line, i) => (
-          <Text key={i} selectable style={[
-            ui.muted,
-            line.startsWith('+') && !line.startsWith('+++') && styles.added,
-            line.startsWith('-') && !line.startsWith('---') && styles.removed,
-          ]}>{line}</Text>
-        ))}
-        {message.decision ? <Text style={ui.muted}>{message.decision}</Text> :
-          <View style={styles.buttons}>
-            <Action label="Tolak" disabled={!canDecide} onPress={() => onDecision(message.id, false)} />
-            <Action label="Izinkan sekali" primary disabled={!canDecide} onPress={() => onDecision(message.id, true)} />
-          </View>}
+        <View style={styles.approvalTitle}>
+          <ShieldCheck size={19} color={colors.accent} />
+          <Text style={[styles.label, styles.activityBody]}>{message.decision || 'Izin diperlukan'}</Text>
+          {hasDiff && <Text style={ui.muted}><Text style={{color: colors.success}}>+{additions}</Text>{'  '}
+            <Text style={{color: colors.danger}}>−{deletions}</Text></Text>}
+        </View>
+        <Text selectable style={ui.muted}>{hasDiff ? summary : message.content}</Text>
+        {hasDiff && <>
+          <Action label={showDiff ? 'Tutup diff' : 'Lihat diff'} icon="file" onPress={() => setShowDiff(value => !value)} />
+          {showDiff && <View style={styles.diffOutput}>{lines.map((line, i) => (
+            <Text key={i} selectable style={[
+              styles.diffLine,
+              line.startsWith('+') && !line.startsWith('+++') && styles.added,
+              line.startsWith('-') && !line.startsWith('---') && styles.removed,
+            ]}>{line || ' '}</Text>
+          ))}</View>}
+        </>}
+        {!message.decision && <View style={styles.buttons}>
+          <Action label="Tolak" disabled={!canDecide} onPress={() => onDecision(message.id, false)} />
+          <Action label="Izinkan sekali" primary disabled={!canDecide} onPress={() => onDecision(message.id, true)} />
+        </View>}
       </View>
     );
   }
-
   return (
     <View style={message.role === 'user' ? styles.user : styles.assistant}>
       {message.role === 'user'
         ? <Text selectable style={ui.text}>{message.content}</Text>
         : <View>
             <Text style={styles.assistantLabel}>jcode</Text>
-            <Markdown style={markdownStyles}>{message.content}</Markdown>
+            <Markdown rules={markdownRules} style={markdownStyles}>{message.content}</Markdown>
           </View>}
     </View>
   );
@@ -208,13 +223,13 @@ export function MenuRow({icon, label, detail, selected, onPress}: {
   );
 }
 
-export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, onModels, activeModel, githubRepo, mentionPaths = [], allowRuntime = false, active = true, reduceMotion = false}: {
+export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, onModels, activeModel, githubRepo, mentionPaths = [], allowSession = false, allowRuntime = false, active = true, reduceMotion = false}: {
   draft: string; onChange: (value: string) => void; onSend: () => void; onStop: () => void;
   busy: boolean; disabled: boolean; canStop: boolean; attachments?: DraftAttachment[];
   onPick?: (kind: 'photo' | 'file') => void; onRemove?: (uri: string) => void;
   agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void;
   onModels?: () => void; activeModel?: string; githubRepo?: string; mentionPaths?: string[];
-  allowRuntime?: boolean; active?: boolean; reduceMotion?: boolean;
+  allowSession?: boolean; allowRuntime?: boolean; active?: boolean; reduceMotion?: boolean;
 }) {
   const [menu, setMenu] = useState<'attachment' | 'mode'>();
   const [dismissedDraft, setDismissedDraft] = useState<string>();
@@ -225,7 +240,7 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
     : undefined;
   const shownMenu = menu ?? suggestions;
   const commands = slash === undefined ? [] :
-    commandSuggestions(slash).filter(command => command.group === 'local' || allowRuntime);
+    commandSuggestions(slash).filter(command => command.group === 'local' || (command.group === 'session' ? allowSession : allowRuntime));
   const showGithub = mention !== undefined && githubRepo &&
     (`github ${githubRepo}`.toLowerCase().includes(mention.toLowerCase()) ||
       githubRepo.toLowerCase().includes(mention.toLowerCase()));
@@ -266,10 +281,18 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
             <MenuRow label="Execute" icon="execute" detail="Kerjakan tugas dengan aturan izin sesi"
               selected={agentMode === 'execute'} onPress={() => {setMenu(undefined); onMode?.('execute');}} />
           </> : shownMenu === 'commands' ? (
-            commands.length ? commands.map(command => (
-              <MenuRow key={command.name} label={`/${command.name}`} icon="command" detail={command.label}
-                onPress={() => {const value = `/${command.name} `; setDismissedDraft(value); onChange(value);}} />
-            )) : <Text style={styles.menuHint}>Perintah tidak ditemukan.</Text>
+            commands.length ? (['local', 'session', 'runtime'] as const).map(group => {
+              const items = commands.filter(command => command.group === group);
+              if (items.length === 0) return null;
+              return <View key={group}>
+                <Text style={styles.menuSection}>{group === 'local' ? 'Navigasi' : group === 'session' ? 'Sesi' : 'Runtime'}</Text>
+                {items.map(command => (
+                  <MenuRow key={command.name} label={`/${command.name}`} icon="command"
+                    detail={`${'argument' in command ? `${command.argument} · ` : ''}${command.label}`}
+                    onPress={() => {const value = `/${command.name} `; setDismissedDraft(value); onChange(value);}} />
+                ))}
+              </View>;
+            }) : <Text style={styles.menuHint}>Perintah tidak ditemukan.</Text>
           ) : <>
             {showGithub && <MenuRow icon="github" label={githubRepo} detail="Referensi repo GitHub"
               onPress={() => onChange(insertMention(draft, `https://github.com/${githubRepo}`))} />}
@@ -331,6 +354,30 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
   );
 }
 
+function CodeBlock({code, language}: {code: string; language?: string}) {
+  const [feedback, setFeedback] = useState('');
+  return (
+    <View style={styles.codeCard}>
+      <View style={styles.approvalTitle}>
+        <Terminal size={16} color={colors.secondary} />
+        <Text style={[ui.muted, styles.activityBody]}>{feedback || language || 'Kode'}</Text>
+        <IconAction label="Salin kode" icon="copy" onPress={() => {
+          copyText(code).then(() => setFeedback('Disalin')).catch(() => setFeedback('Gagal disalin'));
+        }} />
+      </View>
+      <ScrollView horizontal keyboardShouldPersistTaps="handled">
+        <Text selectable style={styles.diffLine}>{code.trimEnd()}</Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+const markdownRules = {
+  fence: (node: {key: string; content: string; sourceInfo?: string}) =>
+    <CodeBlock key={node.key} code={node.content} language={node.sourceInfo?.split(/\s+/)[0]} />,
+  code_block: (node: {key: string; content: string}) => <CodeBlock key={node.key} code={node.content} />,
+};
+
 const markdownStyles = StyleSheet.create({
   body: {color: colors.text, fontSize: 16, lineHeight: 24},
   link: {color: colors.success},
@@ -356,7 +403,13 @@ const styles = StyleSheet.create({
   user: {alignSelf: 'flex-end', maxWidth: '88%', backgroundColor: colors.raised, padding: 13, borderRadius: 18},
   assistant: {gap: 8, alignSelf: 'stretch', paddingVertical: 4},
   assistantLabel: {fontSize: 12, color: colors.secondary, fontWeight: '700', marginBottom: 4},
-  card: {gap: 5, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
+  approvalTitle: {flexDirection: 'row', gap: 8, alignItems: 'center'},
+  diffOutput: {backgroundColor: colors.bg, padding: 8, borderRadius: 8},
+  diffLine: {color: colors.text, fontFamily: 'monospace', fontSize: 13, lineHeight: 19},
+  codeCard: {backgroundColor: colors.panel, paddingHorizontal: 10, paddingBottom: 10, borderRadius: 12,
+    borderWidth: 1, borderColor: colors.border, marginVertical: 8},
+  menuSection: {color: colors.secondary, fontSize: 12, fontWeight: '700', paddingHorizontal: 8, paddingTop: 8},
+  card: {gap: 8, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
   label: {color: colors.accent, fontWeight: '700', fontSize: 15},
   added: {backgroundColor: '#17352b', color: '#b1f2d3', fontFamily: 'monospace'},
   removed: {backgroundColor: '#382226', color: colors.danger, fontFamily: 'monospace'},

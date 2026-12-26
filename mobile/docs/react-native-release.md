@@ -1,16 +1,13 @@
-## jcode-mobile v0.3.6
+## jcode-mobile v0.3.7
 
-- Composer punya tombol model yang membaca katalog jcode dan menerapkan
-  pilihan lewat API sesi. Model aktif tampil di header.
-- Plan dan Execute punya ikon, indikator pilihan aktif, dan penjelasan mode.
-- Ketik `/` untuk membuka aksi lokal dan perintah runtime yang diekspos
-  bridge, lalu kirim untuk menjalankannya. Perintah runtime yang dapat
-  mengubah pengaturan atau menjalankan pekerjaan meminta konfirmasi.
-- Ketik `@` untuk menyisipkan path file dari sesi aktif atau link repo
-  GitHub yang ditetapkan di Pengaturan.
-- Pengaturan dibagi menurut fungsi. Artifacts punya daftar dan tampilan
-  detail yang menyertakan sesi asal.
+- Simpan beberapa profil relay, termasuk alamat, port, nama, preferensi
+  sambung otomatis, dan token terenkripsi. Profil bisa disimpan sebelum
+  koneksi berhasil. Konfigurasi dari versi sebelumnya dimigrasikan.
+- Kartu approval punya ringkasan, hitungan perubahan, dan tombol Lihat diff.
+  Blok kode menampilkan bahasa jika tersedia dan bisa disalin.
+- Palet / dikelompokkan menjadi Navigasi, Sesi, dan Runtime. Tambahan:
+  rename, bookmark, unbookmark, fork, archive, compact, tools, dan todo.
+  Perintah yang mengubah sesi meminta konfirmasi.
 
-Dukungan model, pencarian file, dan perintah runtime mengikuti API bridge.
-Perintah khusus terminal dan integrasi akun GitHub tidak tersedia lewat
-menu mobile. APK Android dibangun lewat GitHub Actions.
+Gunakan **Pengaturan → Cek pembaruan** untuk memasang versi baru. Pengujian
+alur perangkat dan relay asli tetap perlu dilakukan di Android.

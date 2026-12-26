@@ -10,6 +10,17 @@ const localCommands = {
   execute: 'Pilih mode Execute',
 } as const;
 
+const sessionCommands = {
+  rename: {label: 'Ganti judul sesi', req: 'rename_session', argument: '<judul>', reply: 'ok'},
+  bookmark: {label: 'Tandai sesi', req: 'set_session_saved', reply: 'ok'},
+  unbookmark: {label: 'Hapus tanda sesi', req: 'set_session_saved', reply: 'ok'},
+  fork: {label: 'Salin sesi menjadi sesi baru', req: 'fork_session', reply: 'session_forked'},
+  archive: {label: 'Arsipkan sesi', req: 'archive_session', reply: 'ok'},
+  compact: {label: 'Jadwalkan peringkasan konteks', req: 'compact', reply: 'compacted'},
+  tools: {label: 'Lihat tool sesi', req: 'list_tools', reply: 'tools'},
+  todo: {label: 'Lihat daftar tugas sesi', req: 'get_todo_state', reply: 'todo_state'},
+} as const;
+
 const runtimeCommands = {
   info: 'Info sesi dan runtime', skills: 'Skill yang tersedia', context: 'Konteks sesi',
   cache: 'Info cache', memory: 'Memori agent', swarm: 'Status swarm', agents: 'Daftar agent',
@@ -24,10 +35,14 @@ const runtimeCommands = {
 } as const;
 
 export type LocalCommand = keyof typeof localCommands;
+type SessionCommand = keyof typeof sessionCommands;
 type RuntimeCommand = keyof typeof runtimeCommands;
 const allCommands = [
   ...(Object.keys(localCommands) as LocalCommand[]).map(name => ({
     name, group: 'local' as const, label: localCommands[name],
+  })),
+  ...(Object.keys(sessionCommands) as SessionCommand[]).map(name => ({
+    name, group: 'session' as const, ...sessionCommands[name],
   })),
   ...(Object.keys(runtimeCommands) as RuntimeCommand[]).map(name => ({
     name, group: 'runtime' as const, label: runtimeCommands[name],
@@ -40,7 +55,8 @@ const readOnlyRuntimeCommands = new Set<RuntimeCommand>([
 ]);
 
 export function commandSuggestions(query: string) {
-  return allCommands.filter(command => command.name.startsWith(query.toLowerCase()));
+  const needle = query.toLowerCase();
+  return allCommands.filter(command => command.name.includes(needle) || command.label.toLowerCase().includes(needle));
 }
 
 export function parseSlashCommand(draft: string) {

@@ -16,29 +16,28 @@ class SecureTokenStore(context: Context) {
     private val prefs = context.getSharedPreferences("jcode_mobile_secrets", Context.MODE_PRIVATE)
     private val alias = "jcode-mobile-relay-token"
 
-    fun get(): String {
-        val encoded = prefs.getString(KEY_CIPHERTEXT, null) ?: return ""
-        return try {
-            val packed = Base64.decode(encoded, Base64.NO_WRAP)
-            val iv = packed.copyOfRange(0, IV_SIZE)
-            val ciphertext = packed.copyOfRange(IV_SIZE, packed.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
-            String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
-        } catch (_: Exception) {
-            ""
-        }
+    fun legacyCiphertext(): String = prefs.getString(KEY_CIPHERTEXT, "").orEmpty()
+
+    fun clearLegacy() {
+        prefs.edit().remove(KEY_CIPHERTEXT).apply()
     }
 
-    fun put(value: String) {
-        if (value.isBlank()) {
-            prefs.edit().remove(KEY_CIPHERTEXT).apply()
-            return
-        }
+    fun decrypt(encoded: String): String {
+        if (encoded.isEmpty()) return ""
+        val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        val iv = packed.copyOfRange(0, IV_SIZE)
+        val ciphertext = packed.copyOfRange(IV_SIZE, packed.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
+        return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+    }
+
+    fun encrypt(value: String): String {
+        if (value.isBlank()) return ""
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val ciphertext = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
-        prefs.edit().putString(KEY_CIPHERTEXT, Base64.encodeToString(cipher.iv + ciphertext, Base64.NO_WRAP)).apply()
+        return Base64.encodeToString(cipher.iv + ciphertext, Base64.NO_WRAP)
     }
 
     private fun key(): SecretKey {

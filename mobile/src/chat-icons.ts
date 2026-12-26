@@ -21,3 +21,5 @@ export {default as Github} from 'lucide-react-native/icons/git-fork';
 export {default as Zap} from 'lucide-react-native/icons/zap';
 export {default as Wifi} from 'lucide-react-native/icons/wifi';
 export {default as Download} from 'lucide-react-native/icons/download';
+export {default as Copy} from 'lucide-react-native/icons/copy';
+export {default as ShieldCheck} from 'lucide-react-native/icons/shield-check';

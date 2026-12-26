@@ -1,5 +1,5 @@
 import React from 'react';
-import {TextInput} from 'react-native';
+import {Alert, TextInput} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
 import App from '../App';
 import * as relay from '../src/relay';
@@ -15,7 +15,7 @@ jest.mock('@react-native-documents/picker', () => ({pick: jest.fn()}));
 
 jest.mock('../src/chat-icons', () => {
   const names = ['Activity', 'Archive', 'ArrowLeft', 'ArrowUp', 'Check', 'ChevronDown', 'ChevronRight',
-    'CircleAlert', 'ClipboardList', 'Cpu', 'Download', 'Github', 'Play', 'Wifi', 'Zap', 'FileText', 'Image', 'Menu', 'Plus', 'Settings', 'Square', 'Terminal', 'X'];
+    'CircleAlert', 'ClipboardList', 'Copy', 'ShieldCheck', 'Cpu', 'Download', 'Github', 'Play', 'Wifi', 'Zap', 'FileText', 'Image', 'Menu', 'Plus', 'Settings', 'Square', 'Terminal', 'X'];
   return Object.fromEntries(names.map(name => [name, name]));
 });
 
@@ -39,10 +39,13 @@ jest.mock('react-native-reanimated', () => {
 jest.mock('../src/relay', () => ({
   listen: jest.fn(() => () => {}),
   send: jest.fn(),
-  loadPairing: jest.fn(async () => ({host: '', port: '7331', hasToken: false})),
+  loadProfiles: jest.fn(async () => ({profiles: [], lastProfileId: null})),
+  saveProfile: jest.fn(async () => 'relay-1'),
+  deleteProfile: jest.fn(async () => {}),
+  disableReconnect: jest.fn(async () => {}),
+  copyText: jest.fn(async () => {}),
   disconnect: () => {},
-  setAutoReconnect: jest.fn(),
-  connect: jest.fn(),
+  connectProfile: jest.fn(),
 }));
 
 test('chat opens with a prompt and supports a local streaming review', async () => {
@@ -72,8 +75,13 @@ test('chat opens with a prompt and supports a local streaming review', async () 
 });
 
 test('pairing preserves the relay error and can succeed when retried', async () => {
-  const connect = jest.mocked(relay.connect);
+  const connect = jest.mocked(relay.connectProfile);
   connect.mockRejectedValueOnce(new Error('Token ditolak relay.')).mockResolvedValueOnce('jcode');
+  const saved = {id: 'relay-1', name: 'relay.example', host: 'relay.example', port: 7331, hasToken: true, autoReconnect: true};
+  const load = jest.mocked(relay.loadProfiles);
+  load.mockResolvedValueOnce({profiles: [], lastProfileId: null});
+  load.mockResolvedValueOnce({profiles: [saved], lastProfileId: null});
+  load.mockResolvedValueOnce({profiles: [saved], lastProfileId: null});
   let app!: ReactTestRenderer.ReactTestRenderer;
   try {
     await act(async () => {
@@ -87,11 +95,17 @@ test('pairing preserves the relay error and can succeed when retried', async () 
       .find(field => field.props.accessibilityLabel === label)!;
     await act(async () => input('Alamat relay').props.onChangeText('relay.example'));
     await act(async () => input('Token relay').props.onChangeText('wrong'));
+    await act(async () => action('Simpan profil').props.onPress());
+    expect(connect).not.toHaveBeenCalled();
+    expect(relay.saveProfile).toHaveBeenLastCalledWith(null, 'relay.example', 'relay.example', 7331, true, 'wrong');
+    load.mockResolvedValueOnce({profiles: [saved], lastProfileId: null});
     await act(async () => action('Hubungkan').props.onPress());
     expect(JSON.stringify(app.toJSON())).toContain('Token ditolak relay.');
+    expect(JSON.stringify(app.toJSON())).toContain('Profil relay tersimpan.');
     await act(async () => input('Token relay').props.onChangeText('correct'));
     await act(async () => action('Hubungkan').props.onPress());
-    expect(connect).toHaveBeenLastCalledWith('relay.example', 7331, 'correct', false);
+    expect(relay.saveProfile).toHaveBeenLastCalledWith('relay-1', 'relay.example', 'relay.example', 7331, true, 'correct');
+    expect(connect).toHaveBeenLastCalledWith('relay-1');
     expect(app.root.findByType(PromptInput).props.disabled).toBe(false);
   } finally {
     if (app) await act(async () => app.unmount());
@@ -122,11 +136,11 @@ test('the attachment button opens the photo and file choices', async () => {
 });
 
 test('launch reuses an enabled pairing and does not reconnect an explicitly disconnected relay', async () => {
-  const load = jest.mocked(relay.loadPairing);
-  const connect = jest.mocked(relay.connect);
-  const saved = {host: 'relay.example', port: '7331', hasToken: true};
-  load.mockResolvedValueOnce({...saved, autoReconnect: true})
-    .mockResolvedValueOnce({...saved, autoReconnect: false});
+  const load = jest.mocked(relay.loadProfiles);
+  const connect = jest.mocked(relay.connectProfile);
+  const saved = {id: 'relay-1', name: 'VPS', host: 'relay.example', port: 7331, hasToken: true};
+  load.mockResolvedValueOnce({profiles: [{...saved, autoReconnect: true}], lastProfileId: saved.id})
+    .mockResolvedValueOnce({profiles: [{...saved, autoReconnect: false}], lastProfileId: saved.id});
   connect.mockResolvedValueOnce('jcode');
 
   let app: ReactTestRenderer.ReactTestRenderer | undefined;
@@ -134,7 +148,7 @@ test('launch reuses an enabled pairing and does not reconnect an explicitly disc
     await act(async () => {
       app = ReactTestRenderer.create(<App />);
     });
-    expect(connect).toHaveBeenCalledWith('relay.example', 7331, '', true);
+    expect(connect).toHaveBeenCalledWith('relay-1');
     expect(app!.root.findByType(PromptInput).props.disabled).toBe(false);
     await act(async () => app!.unmount());
     app = undefined;
@@ -176,13 +190,14 @@ test('tool activity keeps raw output hidden until its row is opened', async () =
 });
 
 test('model picker creates a session, lists models, and waits for set_model acknowledgement', async () => {
-  const load = jest.mocked(relay.loadPairing);
-  const connect = jest.mocked(relay.connect);
+  const load = jest.mocked(relay.loadProfiles);
+  const connect = jest.mocked(relay.connectProfile);
   const listen = jest.mocked(relay.listen);
   const send = jest.mocked(relay.send);
   let deliver!: (frame: relay.Frame) => void;
   let sequence = 0;
-  load.mockResolvedValueOnce({host: 'relay.example', port: '7331', hasToken: true});
+  load.mockResolvedValueOnce({profiles: [{id: 'relay-1', name: 'VPS',
+    host: 'relay.example', port: 7331, hasToken: true, autoReconnect: true}], lastProfileId: 'relay-1'});
   connect.mockResolvedValueOnce('jcode');
   listen.mockImplementationOnce(onFrame => {deliver = onFrame; return () => {};});
   send.mockImplementation(req => {
@@ -192,6 +207,7 @@ test('model picker creates a session, lists models, and waits for set_model ackn
         create_session: {ev: 'attached', session: {session_id: 'session-1', title: 'Chat baru'}},
         list_models: {ev: 'models', models: ['model-a', 'model-b'], current: 'model-a'},
         set_model: {ev: 'ok'},
+        rename_session: {ev: 'ok'},
         ping: {ev: 'pong'},
       };
       deliver({...replies[req], reply_to: id});
@@ -208,6 +224,17 @@ test('model picker creates a session, lists models, and waits for set_model ackn
     await act(async () => next.props.onPress());
     expect(send).toHaveBeenCalledWith('set_model', {session_id: 'session-1', model: 'model-b'});
     expect(app!.root.findAllByType(IconAction).some(item => item.props.label === 'Model, saat ini model-b')).toBe(true);
+    const prompt = app!.root.findByType(PromptInput);
+    const confirm = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      await act(async () => prompt.props.onChange('/rename Review mobile'));
+      await act(async () => prompt.props.onSend());
+      expect(send).not.toHaveBeenCalledWith('rename_session', expect.anything());
+      await act(async () => confirm.mock.calls[0][2]?.[1]?.onPress?.());
+      expect(send).toHaveBeenCalledWith('rename_session', {session_id: 'session-1', title: 'Review mobile'});
+    } finally {
+      confirm.mockRestore();
+    }
   } finally {
     if (app) await act(async () => app?.unmount());
     send.mockReset();

@@ -12,6 +12,10 @@ export type Frame = {
   models?: string[];
   paths?: string[];
   message?: string;
+  title?: string;
+  display_title?: string;
+  tools?: {name?: string}[];
+  state?: unknown;
   sessions?: Session[];
   session?: Session;
   messages?: {role: string; content: string}[];
@@ -29,12 +33,17 @@ export type Frame = {
 };
 
 const native = NativeModules.JcodeRelay;
-export const loadPairing = (): Promise<{host: string; port: string; hasToken: boolean; autoReconnect?: boolean}> =>
-  native.loadPairing();
-export const connect = (host: string, port: number, token: string, reuse: boolean): Promise<string> =>
-  native.connect(host, port, token, reuse);
+export type RelayProfile = {id: string; name: string; host: string; port: number; autoReconnect: boolean; hasToken: boolean};
+export type RelayProfiles = {profiles: RelayProfile[]; lastProfileId: string | null};
+export const loadProfiles = (): Promise<RelayProfiles> => native.loadProfiles();
+export const saveProfile = (id: string | null, name: string, host: string, port: number,
+  autoReconnect: boolean, token: string): Promise<string> =>
+  native.saveProfile(id, name, host, port, autoReconnect, token);
+export const connectProfile = (id: string): Promise<string> => native.connectProfile(id);
+export const deleteProfile = (id: string): Promise<void> => native.deleteProfile(id);
+export const disableReconnect = (id: string): Promise<void> => native.disableReconnect(id);
 export const disconnect = () => native.disconnect();
-export const setAutoReconnect = (enabled: boolean) => native.setAutoReconnect(enabled);
+export const copyText = (text: string): Promise<void> => native.copyText(text);
 export const readFileBase64 = (uri: string): Promise<string> => native.readFileBase64(uri);
 
 let requestId = 1;

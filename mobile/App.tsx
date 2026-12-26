@@ -7,7 +7,7 @@ import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Action, colors, groupChatMessages, IconAction, JcodeMark, MenuRow, MessageView, PromptInput, ToolActivity, ui} from './src/chat-elements';
 import type {DraftAttachment, Message} from './src/chat-elements';
 import * as relay from './src/relay';
-import type {Frame, Session} from './src/relay';
+import type {Frame, RelayProfile, Session} from './src/relay';
 import {launchImageLibrary} from 'react-native-image-picker';
 import {pick} from '@react-native-documents/picker';
 import {frameToChatEvents} from './src/ai-sdk-transport';
@@ -26,6 +26,13 @@ function Chat() {
   const [mode, setMode] = useState<Mode>('offline');
   const [server, setServer] = useState('');
   const [panel, setPanel] = useState<'chat' | 'sessions' | 'pairing' | 'artifacts' | 'settings' | 'models'>('chat');
+  const [profiles, setProfiles] = useState<RelayProfile[]>([]);
+  const [profileId, setProfileId] = useState<string>();
+  const [relayName, setRelayName] = useState('');
+  const [profileAuto, setProfileAuto] = useState(true);
+  const [relayNotice, setRelayNotice] = useState('');
+  const connectedProfile = useRef<string | undefined>(undefined);
+  const attachedSession = useRef<string | undefined>(undefined);
   const [host, setHost] = useState('');
   const [port, setPort] = useState('7331');
   const [token, setToken] = useState('');
@@ -33,7 +40,7 @@ function Chat() {
   const [reconnectWanted, setReconnectWanted] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
-  const endpoint = useRef<{host: string; port: number} | undefined>(undefined);
+  const endpoint = useRef<string | undefined>(undefined);
   const manualConnect = useRef(false);
   const [update, setUpdate] = useState<AppUpdate>();
   const [updateBusy, setUpdateBusy] = useState(false);
@@ -96,6 +103,10 @@ function Chat() {
 
   function onFrame(frame: Frame) {
     if (frame.ev === 'hello_ok') setCapabilities(frame.capabilities ?? []);
+    if (frame.ev === 'session_renamed') {
+      setSession(current => current && current.session_id === frame.session_id
+        ? {...current, title: frame.title || frame.display_title} : current);
+    }
     if (frame.ev === 'model_info' && frame.session_id && frame.model) {
       const {session_id: id, model} = frame;
       setActiveModels(current => ({...current, [id]: model}));
@@ -165,16 +176,14 @@ function Chat() {
       finish();
       requests.forEach(request => request.reject(new Error(message)));
     });
-    relay.loadPairing().then(config => {
+    relay.loadProfiles().then(config => {
       if (!mounted) return;
-      setHost(config.host);
-      setPort(config.port);
-      if (config.host && Number(config.port) > 0 && Number(config.port) <= 65535) {
-        endpoint.current = {host: config.host, port: Number(config.port)};
-        setReconnectWanted(config.autoReconnect !== false);
-      }
-      setSavedToken(config.hasToken);
-    }).catch(() => setError('Setelan koneksi gagal dibaca.'));
+      setProfiles(config.profiles);
+      const last = config.profiles.find(profile => profile.id === config.lastProfileId);
+      endpoint.current = last?.id;
+      if (last?.autoReconnect) setReconnectWanted(true);
+      editRelay(last ?? config.profiles[0]);
+    }).catch(() => setError('Profil relay gagal dibaca.'));
     AsyncStorage.getItem('jcode.preferences').then(value => {
       if (!value) return;
       const preferences = JSON.parse(value) as {reduceMotion?: boolean; fullApprove?: boolean; githubInput?: string};
@@ -197,6 +206,10 @@ function Chat() {
   }, [preferencesReady, reduceMotion, fullApprove, githubInput]);
 
   useEffect(() => {
+    attachedSession.current = session?.session_id;
+  }, [session?.session_id]);
+
+  useEffect(() => {
     const saved = endpoint.current;
     if (!foreground || mode !== 'offline' || !reconnectWanted || !saved || manualConnect.current) return;
 
@@ -207,9 +220,21 @@ function Chat() {
       if (cancelled || manualConnect.current || !saved) return;
       setReconnecting(true);
       try {
-        const name = await relay.connect(saved.host, saved.port, '', true);
+        const name = await relay.connectProfile(saved);
         if (cancelled || manualConnect.current) return;
         setServer(name);
+        connectedProfile.current = saved;
+        const id = attachedSession.current;
+        if (id) {
+          try {
+            await request('attach_session', {session_id: id});
+          } catch {
+            if (cancelled) return;
+            setSession(undefined);
+            setThread([]);
+          }
+        }
+        if (cancelled) return;
         setMode('live');
         setError('');
       } catch (reason) {
@@ -253,13 +278,23 @@ function Chat() {
     };
   }, [foreground, mode, working]);
 
-  function disconnectRelay() {
+  async function disconnectRelay(disable = true) {
+    const id = connectedProfile.current ?? endpoint.current;
     relay.disconnect();
-    relay.setAutoReconnect(false);
+    connectedProfile.current = undefined;
     setReconnectWanted(false);
     setReconnecting(false);
     setMode('offline');
     setCapabilities([]);
+    if (id && disable) {
+      try {
+        await relay.disableReconnect(id);
+        setProfiles(items => items.map(profile => profile.id === id ? {...profile, autoReconnect: false} : profile));
+        if (profileId === id) setProfileAuto(false);
+      } catch (reason) {
+        showError(reason);
+      }
+    }
   }
 
   async function checkUpdate() {
@@ -349,9 +384,21 @@ function Chat() {
     }
   }
 
-  async function pair() {
+  function editRelay(profile?: RelayProfile) {
+    setProfileId(profile?.id);
+    setRelayName(profile?.name ?? '');
+    setHost(profile?.host ?? '');
+    setPort(String(profile?.port ?? 7331));
+    setToken('');
+    setSavedToken(profile?.hasToken ?? false);
+    setProfileAuto(profile?.autoReconnect ?? true);
+    setRelayNotice('');
+  }
+
+  async function saveRelay(connect = false) {
+    const address = host.trim();
     const number = Number(port);
-    if (!host.trim() || !Number.isInteger(number) || number < 1 || number > 65535) {
+    if (!address || !Number.isInteger(number) || number < 1 || number > 65535) {
       setError('Masukkan alamat relay dan port yang valid.');
       return;
     }
@@ -360,22 +407,70 @@ function Chat() {
     setReconnecting(false);
     setWorking(true);
     setError('');
+    setRelayNotice('');
+    const previous = profiles.find(profile => profile.id === profileId);
+    const endpointChanged = previous && (previous.host !== address || previous.port !== number);
     try {
-      if (mode === 'live') setMode('offline');
-      const name = await relay.connect(host.trim(), number, token.trim(), savedToken && !token.trim());
-      setServer(name);
-      setMode('live');
-      endpoint.current = {host: host.trim(), port: number};
-      relay.setAutoReconnect(true);
-      setReconnectWanted(true);
-      setSavedToken(savedToken || Boolean(token.trim()));
-      setToken('');
-      resetConversation(undefined, 'live');
-      setPanel('chat');
+      const id = await relay.saveProfile(profileId ?? null, relayName.trim() || address, address, number, profileAuto, token.trim());
+      const snapshot = await relay.loadProfiles();
+      setProfiles(snapshot.profiles);
+      const profile = snapshot.profiles.find(item => item.id === id);
+      editRelay(profile);
+      setRelayNotice('Profil relay tersimpan.');
+
+      if (endpointChanged && connectedProfile.current === id) {
+        await disconnectRelay(false);
+        resetConversation();
+      }
+      endpoint.current = snapshot.lastProfileId ?? undefined;
+      setReconnectWanted(Boolean(snapshot.profiles.find(item => item.id === snapshot.lastProfileId)?.autoReconnect));
+
+      if (connect) {
+        const old = connectedProfile.current;
+        const sameSession = old === id && !endpointChanged;
+        if (mode === 'live') setMode('offline');
+        connectedProfile.current = undefined;
+        const name = await relay.connectProfile(id);
+        connectedProfile.current = id;
+        endpoint.current = id;
+        setReconnectWanted(profileAuto);
+        setServer(name);
+        if (sameSession && session) {
+          try {
+            await request('attach_session', {session_id: session.session_id});
+          } catch {
+            resetConversation(undefined, 'live');
+          }
+        } else {
+          resetConversation(undefined, 'live');
+          setArtifacts([]);
+        }
+        setMode('live');
+        setPanel('chat');
+      }
     } catch (reason) {
       showError(reason);
     } finally {
       manualConnect.current = false;
+      setWorking(false);
+    }
+  }
+
+  async function deleteRelay(id: string) {
+    setWorking(true);
+    try {
+      await relay.deleteProfile(id);
+      if (connectedProfile.current === id || endpoint.current === id) {
+        await disconnectRelay(false);
+        endpoint.current = undefined;
+        resetConversation();
+      }
+      const snapshot = await relay.loadProfiles();
+      setProfiles(snapshot.profiles);
+      editRelay(snapshot.profiles[0]);
+    } catch (reason) {
+      showError(reason);
+    } finally {
       setWorking(false);
     }
   }
@@ -513,31 +608,71 @@ function Chat() {
       }
       return;
     }
-    if (mode !== 'live' || !capabilities.includes('runtime_commands')) {
+    if (mode !== 'live') {
+      setError('Hubungkan relay dulu untuk menjalankan perintah ini.');
+      return;
+    }
+    if (command.group === 'runtime' && !capabilities.includes('runtime_commands')) {
       setError('Bridge relay ini belum mendukung perintah runtime.');
+      return;
+    }
+    if (command.group === 'session' && !session?.session_id) {
+      setError('Buka sesi dulu untuk menjalankan perintah ini.');
+      return;
+    }
+    if (command.group === 'session' && (command.name === 'rename' ? !args.length : args.length > 0)) {
+      setError(`Gunakan /${command.name}${command.name === 'rename' ? ' <judul>' : ''}.`);
       return;
     }
     const execute = async () => {
       setWorking(true);
       setError('');
       try {
-        const id = await ensureControlSession();
-        const reply = await request('runtime_command', {
-          session_id: id, command: command.name.replace(/-/g, '_'), args,
-        });
-        if (reply.ev !== 'runtime_command_result') throw new Error('Respons perintah tidak dikenali.');
+        const id = command.group === 'session' ? session!.session_id : await ensureControlSession();
+        const fields = command.group === 'runtime'
+          ? {command: command.name.replace(/-/g, '_'), args}
+          : command.name === 'rename' ? {title: args.join(' ')}
+          : command.name === 'bookmark' || command.name === 'unbookmark' ? {saved: command.name === 'bookmark'} : {};
+        const reply = await request(command.group === 'runtime' ? 'runtime_command' : command.req,
+          {session_id: id, ...fields});
+        if (reply.ev !== (command.group === 'runtime' ? 'runtime_command_result' : command.reply)) {
+          throw new Error('Respons perintah tidak dikenali.');
+        }
+        if (command.name === 'fork' && !reply.session) throw new Error('jcode tidak mengembalikan sesi hasil fork.');
         changeDraft('', id);
+        if (command.name === 'rename') {
+          const title = reply.title || args.join(' ');
+          setSession(current => current?.session_id === id ? {...current, title} : current);
+        }
+        if (command.name === 'fork' && reply.session) {
+          await selectSession(reply.session);
+          return;
+        }
+        if (command.name === 'archive') {
+          resetConversation();
+          await openSessions();
+          return;
+        }
         following.current = true;
         setAway(false);
-        setThread(items => [...items, {id: `command:${++nextTurn.current}`, role: 'assistant',
-          content: reply.message || `/${command.name} selesai.`}]);
+        const result = command.name === 'tools'
+          ? (reply.tools ?? []).map(tool => tool.name).filter(Boolean).join('\n') || 'Belum ada tool.'
+          : command.name === 'todo' ? `\`\`\`json
+${JSON.stringify(reply.state ?? {}, null, 2)}
+\`\`\``
+          : command.name === 'compact' ? reply.message || 'Peringkasan konteks dijadwalkan.'
+          : reply.message || `/${command.name} selesai.`;
+        setThread(items => [...items, {id: `command:${++nextTurn.current}`, role: 'assistant', content: result}]);
       } catch (reason) {
         showError(reason);
       } finally {
         setWorking(false);
       }
     };
-    if (requiresCommandConfirmation(command.name, args)) {
+    const confirm = command.group === 'runtime'
+      ? requiresCommandConfirmation(command.name, args)
+      : command.name !== 'tools' && command.name !== 'todo';
+    if (confirm) {
       Alert.alert(`Jalankan /${command.name}?`, command.label, [
         {text: 'Batal', style: 'cancel'}, {text: 'Jalankan', onPress: execute},
       ]);
@@ -650,7 +785,7 @@ function Chat() {
   }
 
   function demo() {
-    disconnectRelay();
+    disconnectRelay(false);
     setMode('demo');
     setError('');
     resetConversation(undefined, 'demo');
@@ -742,6 +877,7 @@ function Chat() {
               canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={working || (mode === 'offline' && !draft.trimStart().startsWith('/'))} attachments={attachments}
               agentMode={agentMode} onMode={setAgentMode} active={panel === 'chat'}
               onModels={mode === 'live' && !working ? openModels : undefined} activeModel={activeModel}
+              allowSession={mode === 'live' && Boolean(session)}
               allowRuntime={mode === 'live' && capabilities.includes('runtime_commands')}
               githubRepo={githubRepository(githubInput)} mentionPaths={mentionPaths}
               onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
@@ -802,7 +938,7 @@ function Chat() {
                   {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)},
                 ])} />
             </View>
-            <Text style={styles.fieldLabel}>Aplikasi · 0.3.6</Text>
+            <Text style={styles.fieldLabel}>Aplikasi · 0.3.7</Text>
             <View style={styles.settingsCard}>
               <Action label="Cek pembaruan" icon="update" onPress={checkUpdate} disabled={updateBusy} />
               {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
@@ -813,6 +949,15 @@ function Chat() {
             <Text style={styles.formTitle}>Relay jcode</Text>
             {mode === 'live' && !!server && <Text style={ui.muted}>{server}</Text>}
             <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
+            <View style={styles.settingsCard}>
+              {profiles.map(profile => <MenuRow key={profile.id} icon="relay" label={profile.name}
+                detail={`${profile.host}:${profile.port}${connectedProfile.current === profile.id && mode === 'live' ? ' · Terhubung' : ''}`}
+                selected={profile.id === profileId} onPress={() => {if (!working) editRelay(profile);}} />)}
+              <Action label="Profil baru" icon="add" disabled={working} onPress={() => editRelay()} />
+            </View>
+            <Text style={styles.fieldLabel}>Nama profil</Text>
+            <TextInput accessibilityLabel="Nama profil relay" value={relayName} onChangeText={setRelayName}
+              placeholder="Contoh: VPS kerja" placeholderTextColor={colors.secondary} style={styles.field} />
             <Text style={styles.fieldLabel}>Alamat relay</Text>
             <TextInput accessibilityLabel="Alamat relay" autoCapitalize="none" autoCorrect={false}
               style={styles.field} value={host} onChangeText={setHost} placeholder="Alamat relay" placeholderTextColor={colors.secondary} />
@@ -823,8 +968,19 @@ function Chat() {
             <TextInput accessibilityLabel="Token relay" secureTextEntry autoCapitalize="none" autoCorrect={false}
               style={styles.field} value={token} onChangeText={setToken}
               placeholder={savedToken ? 'Token tersimpan' : 'Token relay'} placeholderTextColor={colors.secondary} />
-            <Action label={working ? 'Menghubungkan…' : mode === 'live' ? 'Sambungkan ulang' : 'Hubungkan'} primary disabled={working} onPress={pair} />
-            {reconnectWanted && <Action label="Putuskan koneksi" disabled={working} onPress={disconnectRelay} />}
+            <MenuRow label="Sambungkan otomatis" icon="relay" selected={profileAuto}
+              detail="Dipakai setelah profil berhasil terhubung" onPress={() => {if (!working) setProfileAuto(value => !value);}} />
+            <Action label="Simpan profil" disabled={working} onPress={() => saveRelay()} />
+            <Action label={working ? 'Memproses…' : 'Hubungkan'} primary disabled={working} onPress={() => saveRelay(true)} />
+            {!!relayNotice && <Text accessibilityLiveRegion="polite" style={ui.muted}>{relayNotice}</Text>}
+            {(reconnectWanted || mode === 'live') &&
+              <Action label="Putuskan koneksi" disabled={working} onPress={() => disconnectRelay()} />}
+            {profileId && <Action label="Hapus profil" disabled={working} onPress={() => {
+              const id = profileId;
+              Alert.alert('Hapus profil relay?', 'Konfigurasi dan token profil ini akan dihapus.', [
+                {text: 'Batal', style: 'cancel'}, {text: 'Hapus', style: 'destructive', onPress: () => deleteRelay(id)},
+              ]);
+            }} />}
             <Action label="Coba demo lokal" disabled={working} onPress={demo} />
             <Action label="Pengaturan chat dan animasi" disabled={working} onPress={() => setPanel('settings')} />
           </ScrollView> :

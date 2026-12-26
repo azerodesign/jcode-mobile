@@ -1,8 +1,9 @@
 package com.azerostudio.jcodemobile
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import com.facebook.react.ReactPackage
-import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -32,8 +33,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     private val writes = Executors.newSingleThreadExecutor()
-    private val prefs = context.getSharedPreferences("jcode_mobile", Context.MODE_PRIVATE)
-    private val secrets = SecureTokenStore(context)
+    private val profiles = RelayProfiles(context)
     private var connection: Connection? = null
 
     override fun getName() = "JcodeRelay"
@@ -45,13 +45,41 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
     fun removeListeners(count: Int) = Unit
 
     @ReactMethod
-    fun loadPairing(promise: Promise) {
-        promise.resolve(Arguments.createMap().apply {
-            putString("host", prefs.getString("host", ""))
-            putString("port", prefs.getString("port", "7331"))
-            putBoolean("hasToken", secrets.get().isNotEmpty())
-            putBoolean("autoReconnect", prefs.getBoolean("auto_reconnect", true))
-        })
+    fun loadProfiles(promise: Promise) = profileRequest(promise, "Profil relay gagal dibaca.") {
+        profiles.snapshot()
+    }
+
+    @ReactMethod
+    fun saveProfile(id: String?, name: String, host: String, port: Int, auto: Boolean,
+                    token: String, promise: Promise) = profileRequest(promise, "Profil relay gagal disimpan.") {
+        profiles.save(id, name, host, port, auto, token)
+    }
+
+    @ReactMethod
+    fun deleteProfile(id: String, promise: Promise) = profileRequest(promise, "Profil relay gagal dihapus.") {
+        profiles.delete(id)
+    }
+
+    @ReactMethod
+    fun disableReconnect(id: String, promise: Promise) = profileRequest(promise, "Setelan relay gagal disimpan.") {
+        profiles.disableReconnect(id)
+    }
+
+    private fun profileRequest(promise: Promise, failure: String, action: () -> Any?) {
+        try {
+            val result = action()
+            promise.resolve(if (result == Unit) null else result)
+        } catch (error: IllegalArgumentException) {
+            promise.reject("RELAY_PROFILE", error.message ?: failure)
+        } catch (_: Exception) {
+            promise.reject("RELAY_PROFILE", failure)
+        }
+    }
+
+    @ReactMethod
+    fun copyText(text: String, promise: Promise) = profileRequest(promise, "Kode gagal disalin.") {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Kode jcode", text))
     }
 
     @ReactMethod
@@ -66,15 +94,21 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     @ReactMethod
-    fun connect(host: String, port: Int, token: String, reuseToken: Boolean, promise: Promise) {
+    fun connectProfile(id: String, promise: Promise) {
+        val target = try {
+            profiles.target(id)
+        } catch (_: Exception) {
+            promise.reject("RELAY_PROFILE", "Profil relay tidak ditemukan.")
+            return
+        }
         val active = Connection()
         replaceConnection(active)
         Thread({
             var ready = false
             var error = "Relay tidak bisa dijangkau. Cek IP, port, dan jaringan privat di HP."
             try {
-                val secret = if (reuseToken) secrets.get() else token
-                active.socket.connect(InetSocketAddress(host, port), 12_000)
+                val secret = profiles.token(target)
+                active.socket.connect(InetSocketAddress(target.host, target.port), 12_000)
                 active.socket.keepAlive = true
                 active.socket.soTimeout = 12_000
                 val input = active.socket.getInputStream().bufferedReader(Charsets.UTF_8)
@@ -104,7 +138,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                     "Relay menerima token, tetapi API jcode tidak menyelesaikan handshake."
                 }
                 val hello = JSONObject().put("v", 1).put("req", "hello").put("id", 1)
-                    .put("min_version", 1).put("max_version", 1).put("client", "jcode-mobile/0.3.0")
+                    .put("min_version", 1).put("max_version", 1).put("client", "jcode-mobile/0.3.7")
                 output.write(hello.toString())
                 output.newLine()
                 output.flush()
@@ -120,9 +154,8 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
 
                 synchronized(this) {
                     check(connection === active)
-                    error = "Pairing berhasil, tetapi Android gagal menyimpan token. Coba lagi."
-                    if (!reuseToken) secrets.put(secret)
-                    prefs.edit().putString("host", host).putString("port", port.toString()).apply()
+                    error = "Profil relay berubah atau gagal disimpan. Sambungkan ulang."
+                    profiles.markConnected(target)
                     active.writer = output
                     active.socket.soTimeout = 0
                     ready = true
@@ -172,11 +205,6 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun disconnect() = replaceConnection(null)
-
-    @ReactMethod
-    fun setAutoReconnect(enabled: Boolean) {
-        prefs.edit().putBoolean("auto_reconnect", enabled).apply()
-    }
 
     @Synchronized
     private fun replaceConnection(next: Connection?) {
