@@ -3,7 +3,7 @@ import {TextInput} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
 import App from '../App';
 import * as relay from '../src/relay';
-import {Action, IconAction, PromptInput} from '../src/chat-elements';
+import {Action, IconAction, PromptInput, ToolActivity} from '../src/chat-elements';
 
 jest.setTimeout(15000);
 
@@ -12,6 +12,12 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 jest.mock('react-native-image-picker', () => ({launchImageLibrary: jest.fn()}));
 
 jest.mock('@react-native-documents/picker', () => ({pick: jest.fn()}));
+
+jest.mock('../src/chat-icons', () => {
+  const names = ['Activity', 'Archive', 'ArrowLeft', 'ArrowUp', 'Check', 'ChevronDown', 'ChevronRight',
+    'CircleAlert', 'FileText', 'Image', 'Menu', 'Plus', 'Settings', 'Square', 'Terminal', 'X'];
+  return Object.fromEntries(names.map(name => [name, name]));
+});
 
 jest.mock('react-native-reanimated', () => {
   const motion = {
@@ -141,5 +147,29 @@ test('launch reuses an enabled pairing and does not reconnect an explicitly disc
   } finally {
     if (app) await act(async () => app?.unmount());
     connect.mockReset();
+  }
+});
+
+test('tool activity keeps raw output hidden until its row is opened', async () => {
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<ToolActivity reduceMotion messages={[
+      {id: 'one', role: 'tool', content: 'Error: search limit exceeded',
+        tool: {name: 'agentgrep', status: 'error'}},
+      {id: 'two', role: 'tool', content: '',
+        tool: {name: 'agentgrep', status: 'running'}},
+    ]} />);
+  });
+  try {
+    const rendered = () => JSON.stringify(tree.toJSON());
+    expect(rendered()).toContain('1 berjalan · 1 gagal');
+    expect(rendered()).not.toContain('search limit exceeded');
+    const header = tree.root.findAllByProps({accessibilityLabel: 'Aktivitas tool, 1 berjalan · 1 gagal'})[0];
+    await act(async () => header.props.onPress());
+    expect(rendered()).not.toContain('search limit exceeded');
+    await act(async () => tree.root.findAllByProps({accessibilityLabel: 'agentgrep, Gagal'})[0].props.onPress());
+    expect(rendered()).toContain('search limit exceeded');
+  } finally {
+    await act(async () => tree.unmount());
   }
 });

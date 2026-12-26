@@ -19,6 +19,7 @@ export type Frame = {
   path?: string;
   artifact?: {name?: string; path?: string; content?: string; kind?: string};
   success?: boolean;
+  is_error?: boolean;
 };
 
 const native = NativeModules.JcodeRelay;

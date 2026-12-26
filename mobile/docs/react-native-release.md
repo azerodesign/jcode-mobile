@@ -1,14 +1,10 @@
-## jcode-mobile v0.3.4
+## jcode-mobile v0.3.5
 
-- Aplikasi menyambung ulang memakai konfigurasi relay tersimpan saat dibuka
-  dan mengulang percobaan secara bertahap selama aplikasi aktif.
-- Pemeriksaan koneksi berjalan saat aplikasi aktif dan sesi sedang idle.
-  **Putuskan koneksi** mematikan sambung ulang sampai pairing berikutnya.
-- **Pengaturan → Cek pembaruan** memeriksa rilis reguler GitHub. Aplikasi
-  mengunduh APK yang dipilih dan memeriksa versi, paket, serta sertifikat
-  tanda tangan sebelum membuka installer Android.
-- Android tetap meminta konfirmasi pemasangan. Izin instalasi dari
-  jcode-mobile mungkin diperlukan saat pertama kali memakai fitur ini.
+- Pemanggilan tool berturut-turut tampil sebagai kartu aktivitas ringkas,
+  dengan ringkasan status dan output per tool yang bisa dibuka.
+- Ikon Lucide untuk navigasi, composer, lampiran, dan aktivitas tool.
+- Transisi detail aktivitas mengikuti Reduce Motion. Animasi composer,
+  sambung ulang relay, dan pembaruan dari Pengaturan tetap tersedia.
 
-Pembaruan menjaga ID aplikasi dan tanda tangan APK sebelumnya. Pengujian
-pairing dengan relay asli dan alur pemasangan di perangkat belum dilakukan.
+APK Android dibangun melalui GitHub Actions. Tampilan dan animasi di HP
+belum diverifikasi.

@@ -4,7 +4,7 @@ import {
 } from 'react-native';
 import Animated, {FadeInDown, FadeOut, ReduceMotion} from 'react-native-reanimated';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
-import {Action, colors, IconAction, JcodeMark, MessageView, PromptInput, ui} from './src/chat-elements';
+import {Action, colors, groupChatMessages, IconAction, JcodeMark, MessageView, PromptInput, ToolActivity, ui} from './src/chat-elements';
 import type {DraftAttachment, Message} from './src/chat-elements';
 import * as relay from './src/relay';
 import type {Frame, Session} from './src/relay';
@@ -66,7 +66,11 @@ function Chat() {
   }
 
   function finish() {
+    const active = turn.current;
     turn.current = undefined;
+    if (active) setThread(items => items.map(item =>
+      item.tool?.status === 'running' && item.id.startsWith(`${active.id}:tool:`)
+        ? {...item, tool: {...item.tool, status: 'interrupted'}} : item));
     setBusy(false);
     setStopping(false);
   }
@@ -95,17 +99,30 @@ function Chat() {
     for (const event of frameToChatEvents(frame, `${active.id}:text:${active.segment}`)) {
       switch (event.type) {
         case 'text-delta': appendText(active, event.delta); break;
-        case 'tool-input-start':
+        case 'tool-input-start': {
           active.segment++;
-          setThread(items => [...items, {id: `${active.id}:tool:${event.toolCallId}`, role: 'tool', content: `Menjalankan ${event.toolName || 'tool'}…`}]);
+          const id = `${active.id}:tool:${event.toolCallId}`;
+          setThread(items => items.some(item => item.id === id) ? items : [...items, {
+            id, role: 'tool', content: '', tool: {name: event.toolName || 'Tool', status: 'running'},
+          }]);
           break;
-        case 'tool-output-available':
-          setThread(items => items.map(item => item.id === `${active.id}:tool:${event.toolCallId}`
-            ? {...item, content: `${frame.name || 'Tool'} selesai${event.output ? '\n' + event.output : ''}`} : item));
+        }
+        case 'tool-output-available': {
+          const id = `${active.id}:tool:${event.toolCallId}`;
+          const content = event.output ?? '';
+          const status = frame.success === false || frame.is_error === true || /^\s*error:/i.test(content)
+            ? 'error' : 'done';
+          setThread(items => {
+            const previous = items.find(item => item.id === id);
+            const message: Message = {id, role: 'tool', content,
+              tool: {name: frame.name || previous?.tool?.name || 'Tool', status}};
+            return previous ? items.map(item => item.id === id ? message : item) : [...items, message];
+          });
           if (event.output) setArtifacts(items => [...items, {id: `${active.id}:tool:${event.toolCallId}`,
             sessionId: active.session, name: frame.path || frame.name || 'Output tool',
             summary: 'Output tool diterima dari jcode', detail: event.output!}]);
           break;
+        }
         case 'approval-requested':
           active.segment++;
           setThread(items => {
@@ -496,7 +513,7 @@ function Chat() {
       <StatusBar barStyle="light-content" />
       <KeyboardAvoidingView style={styles.layout} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={styles.header}>
-          <IconAction label={panel === 'chat' ? 'Sesi' : 'Kembali'} icon={panel === 'chat' ? '☰' : '‹'}
+          <IconAction label={panel === 'chat' ? 'Sesi' : 'Kembali'} icon={panel === 'chat' ? 'menu' : 'back'}
             disabled={busy || working}
             onPress={() => panel === 'chat' ? openSessions() : setPanel('chat')} />
           <JcodeMark />
@@ -510,9 +527,9 @@ function Chat() {
               <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{status}</Text>
             </View>
           </View>
-          {panel === 'chat' && <IconAction label="Artifacts" icon="▤" disabled={busy || working}
+          {panel === 'chat' && <IconAction label="Artifacts" icon="artifacts" disabled={busy || working}
             onPress={() => setPanel('artifacts')} />}
-          {panel === 'chat' && <IconAction label="Pengaturan" icon="⚙" disabled={busy || working}
+          {panel === 'chat' && <IconAction label="Pengaturan" icon="settings" disabled={busy || working}
             onPress={() => setPanel('settings')} />}
         </View>
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
@@ -540,10 +557,15 @@ function Chat() {
                 <Action label="Hubungkan relay" primary onPress={() => setPanel('pairing')} />
                 <Action label="Coba demo" onPress={demo} />
               </View> : null}
-            </View> : thread.map(message => <MessageView key={message.id} message={message}
-              canDecide={busy && !stopping && Boolean(turn.current && message.id.startsWith(`${turn.current.id}:`))}
-              onDecision={decide} />)}
-            {busy && <Text accessibilityLiveRegion="polite" style={ui.muted}>
+            </View> : groupChatMessages(thread).map(group => {
+              const message = group.messages[0];
+              return message.role === 'tool'
+                ? <ToolActivity key={group.id} messages={group.messages} reduceMotion={reduceMotion} />
+                : <MessageView key={group.id} message={message}
+                    canDecide={busy && !stopping && Boolean(turn.current && message.id.startsWith(`${turn.current.id}:`))}
+                    onDecision={decide} />;
+            })}
+            {busy && (stopping || !thread.some(item => item.tool?.status === 'running')) && <Text accessibilityLiveRegion="polite" style={ui.muted}>
               {stopping ? 'Menghentikan…' : 'Agent bekerja…'}
             </Text>}
           </ScrollView>
@@ -588,7 +610,7 @@ function Chat() {
             <Action label="Artifacts sesi" onPress={() => setPanel('artifacts')} />
             <Action label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} onPress={() => setReduceMotion(value => !value)} />
             <Action label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])} />
-            <Text style={ui.muted}>Versi aplikasi 0.3.4 · {status}</Text>
+            <Text style={ui.muted}>Versi aplikasi 0.3.5 · {status}</Text>
             <Action label="Cek pembaruan" onPress={checkUpdate} disabled={updateBusy} />
             {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
             {update && <Action label="Unduh dan pasang" primary onPress={installUpdate} disabled={updateBusy} />}
