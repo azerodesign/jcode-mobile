@@ -1,10 +1,12 @@
-## jcode-mobile v0.3.2
+## jcode-mobile v0.3.3
 
-- Composer satu baris saat kosong. Kirim dan Stop ada di kanan. Foto dan File tersedia dari menu tambah lampiran.
-- Tinggi input mengikuti konten. Lampiran masuk dengan animasi singkat yang mengikuti pengaturan Reduce Motion.
-- Ikon sistem Android memakai logo jcode-mobile baru, termasuk ikon bulat dan aset fallback.
-- Balasan agent merender Markdown. Ikon navigasi tampil dengan kontras yang sesuai tema gelap.
-- Pesan dengan lampiran menunggu file selesai dibaca sebelum bisa dikirim.
+- Menu lampiran dan mode terbuka di atas composer dengan transisi ringan.
+- Kirim dan Stop berganti dengan fade di posisi yang sama.
+- Kartu lampiran bergerak saat masuk, keluar, dan bergeser.
+- Sesi, Relay, Artifacts, dan Pengaturan punya transisi halaman. Chat
+  tetap terbuka di belakangnya sehingga draf dan posisi gulir bisa dipertahankan.
+- Header chat menampilkan status koneksi ringkas. Nama bridge tersedia di halaman Relay.
+- Gerakan mengikuti preferensi Reduce Motion sistem atau aplikasi.
 
-APK Android dibangun dengan GitHub Actions dan dapat dipasang sebagai update
-dari versi React Native sebelumnya. Pengujian di perangkat belum dilakukan.
+APK dibangun lewat GitHub Actions. Kelancaran animasi dan interaksi dengan
+keyboard belum diverifikasi di perangkat Android.

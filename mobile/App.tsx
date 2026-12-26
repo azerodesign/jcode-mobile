@@ -1,7 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
-  Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+  Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import Animated, {FadeInDown, FadeOut, ReduceMotion} from 'react-native-reanimated';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {Action, colors, IconAction, JcodeMark, MessageView, PromptInput, ui} from './src/chat-elements';
 import type {DraftAttachment, Message} from './src/chat-elements';
@@ -362,7 +363,11 @@ function Chat() {
     setPanel('chat');
   }
 
-  const status = mode === 'live' ? (server || 'Terhubung') : mode === 'demo' ? 'Demo lokal' : 'Belum terhubung';
+  useEffect(() => {
+    if (panel !== 'chat') Keyboard.dismiss();
+  }, [panel]);
+
+  const status = mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : 'Belum terhubung';
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -389,7 +394,10 @@ function Chat() {
             onPress={() => setPanel('settings')} />}
         </View>
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-        {panel === 'chat' ? <>
+        <View style={styles.stretch}>
+        <View style={styles.stretch} pointerEvents={panel === 'chat' ? 'auto' : 'none'}
+          importantForAccessibility={panel === 'chat' ? 'auto' : 'no-hide-descendants'}
+          accessibilityElementsHidden={panel !== 'chat'}>
           <ScrollView ref={scroll} style={styles.stretch} contentContainerStyle={styles.thread}
             keyboardShouldPersistTaps="handled" scrollEventThrottle={32}
             onScroll={({nativeEvent: {contentOffset, contentSize, layoutMeasurement}}) => {
@@ -427,21 +435,20 @@ function Chat() {
             {away && <Action label="Ke pesan terbaru" onPress={() => {
               following.current = true;
               setAway(false);
-              scroll.current?.scrollToEnd({animated: true});
+              scroll.current?.scrollToEnd({animated: !reduceMotion});
             }} />}
             <PromptInput draft={draft} onChange={changeDraft} onSend={submit} onStop={stop} busy={busy}
               canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={mode === 'offline'} attachments={attachments}
-              agentMode={agentMode} onMode={() => Alert.alert('Mode agent', 'Pilih mode yang didukung jcode.', [
-                {text: 'Plan', onPress: () => setAgentMode('plan')},
-                {text: 'Execute', onPress: () => setAgentMode('execute')}, {text: 'Batal', style: 'cancel'},
-              ])} onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
-              onAdd={() => Alert.alert('Tambah lampiran', 'Pilih sumber lampiran.', [
-                {text: 'Foto', onPress: () => addAttachment('photo')},
-                {text: 'File', onPress: () => addAttachment('file')}, {text: 'Batal', style: 'cancel'},
-              ])} reduceMotion={reduceMotion} />
+              agentMode={agentMode} onMode={setAgentMode} active={panel === 'chat'}
+              onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
+              onPick={addAttachment} reduceMotion={reduceMotion} />
             {mode === 'live' && fullApprove && <Text style={styles.approveOn}>Full approve aktif</Text>}
           </View>
-        </> : panel === 'artifacts' ?
+        </View>
+        {panel !== 'chat' && <Animated.View key={panel} collapsable={false} style={styles.panelOverlay}
+          entering={reduceMotion ? undefined : FadeInDown.duration(180).reduceMotion(ReduceMotion.System)}
+          exiting={reduceMotion ? undefined : FadeOut.duration(100).reduceMotion(ReduceMotion.System)}>
+          {panel === 'artifacts' ?
           <ScrollView contentContainerStyle={styles.form}>
             <Text style={styles.formTitle}>Artifacts</Text>
             <Text style={ui.muted}>Hasil yang benar-benar diterima dari jcode, terkait sesi asal.</Text>
@@ -459,10 +466,11 @@ function Chat() {
             <Action label="Artifacts sesi" onPress={() => setPanel('artifacts')} />
             <Action label={reduceMotion ? 'Animasi: dikurangi' : 'Animasi: normal'} onPress={() => setReduceMotion(value => !value)} />
             <Action label={fullApprove ? 'Full approve aktif' : 'Full approve mati'} onPress={() => Alert.alert('Full approve', 'Perubahan izin harus dikonfirmasi setiap kali.', [{text: 'Batal', style: 'cancel'}, {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)}])} />
-            <Text style={ui.muted}>Versi aplikasi 0.3.2 · React Native CLI · {status}</Text>
+            <Text style={ui.muted}>Versi aplikasi 0.3.3 · React Native CLI · {status}</Text>
           </ScrollView> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
             <Text style={styles.formTitle}>Relay jcode</Text>
+            {mode === 'live' && !!server && <Text style={ui.muted}>{server}</Text>}
             <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
             <Text style={styles.fieldLabel}>Alamat relay</Text>
             <TextInput accessibilityLabel="Alamat relay" autoCapitalize="none" autoCorrect={false}
@@ -494,6 +502,8 @@ function Chat() {
               sessions.map(item => <Action key={item.session_id}
                 label={item.title || item.working_dir || item.session_id} onPress={() => selectSession(item)} />)}
           </ScrollView>}
+        </Animated.View>}
+        </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -507,6 +517,7 @@ const styles = StyleSheet.create({
   safe: {flex: 1, backgroundColor: colors.bg},
   layout: {flex: 1},
   stretch: {flex: 1},
+  panelOverlay: {...StyleSheet.absoluteFillObject, backgroundColor: colors.bg},
   header: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, gap: 8,
     borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
   heading: {flex: 1},
@@ -524,7 +535,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12, minHeight: 48, justifyContent: 'center'},
   choices: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8},
   thread: {padding: 16, gap: 18, flexGrow: 1},
-  footer: {paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 6},
+  footer: {zIndex: 1, paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10, gap: 6},
   approveOn: {color: colors.success, fontWeight: '700'},
   error: {padding: 12, color: colors.danger, backgroundColor: '#351e22'},
   form: {padding: 16, gap: 12},

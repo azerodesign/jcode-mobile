@@ -1,5 +1,5 @@
 import React from 'react';
-import {Alert, TextInput} from 'react-native';
+import {TextInput} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
 import App from '../App';
 import * as relay from '../src/relay';
@@ -13,14 +13,22 @@ jest.mock('react-native-image-picker', () => ({launchImageLibrary: jest.fn()}));
 
 jest.mock('@react-native-documents/picker', () => ({pick: jest.fn()}));
 
-jest.mock('react-native-reanimated', () => ({
+jest.mock('react-native-reanimated', () => {
+  const motion = {
+    duration: () => motion,
+    delay: () => motion,
+    reduceMotion: () => motion,
+  };
+  return {
   __esModule: true,
-  default: {View: 'Animated.View'},
+  default: {View: 'Animated.View', Text: 'Animated.Text'},
+  FadeIn: motion, FadeInDown: motion, FadeOut: motion, FadeOutDown: motion, LinearTransition: motion,
   useSharedValue: (value: number) => ({value}),
   useAnimatedStyle: (factory: () => unknown) => factory(),
   withTiming: (value: number) => value,
   ReduceMotion: {System: 'system'},
-}));
+  };
+});
 
 jest.mock('../src/relay', () => ({
   listen: () => () => {},
@@ -84,23 +92,23 @@ test('pairing preserves the relay error and can succeed when retried', async () 
 });
 
 test('the attachment button opens the photo and file choices', async () => {
-  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   let app: ReactTestRenderer.ReactTestRenderer | undefined;
   try {
     await act(async () => {
       app = ReactTestRenderer.create(<App />);
     });
     const root = app!.root;
-    expect(root.findAllByProps({accessibilityLabel: 'Pilih foto'})).toHaveLength(0);
-    expect(root.findAllByProps({accessibilityLabel: 'Pilih file'})).toHaveLength(0);
+    const choices = () => root.findAllByType(Action).filter(button => ['Foto', 'File'].includes(button.props.label));
+    expect(choices()).toHaveLength(0);
     const add = root.findAllByType(IconAction).find(button => button.props.label === 'Tambah lampiran')!;
     const send = root.findAllByType(IconAction).find(button => button.props.label === 'Kirim')!;
     expect(send.parent).toBe(add.parent);
     expect(add.parent?.children.at(-1)).toBe(send);
     await act(async () => add.props.onPress());
-    expect(alert.mock.calls[0][2]?.map(button => button.text)).toEqual(['Foto', 'File', 'Batal']);
+    expect(choices().map(button => button.props.label)).toEqual(['Foto', 'File']);
+    await act(async () => add.props.onPress());
+    expect(choices()).toHaveLength(0);
   } finally {
     if (app) await act(async () => app?.unmount());
-    alert.mockRestore();
   }
 });

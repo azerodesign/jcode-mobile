@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
-import {Image, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import {BackHandler, Image, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import Markdown from 'react-native-markdown-display';
-import Animated, {FadeInDown, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
+import Animated, {FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
 
 export const colors = {
   success: '#A6FF45',
@@ -48,15 +48,19 @@ export function JcodeMark({large = false}: {large?: boolean}) {
   );
 }
 
-export function IconAction({label, icon, onPress, primary, disabled}: {
+export function IconAction({label, icon, onPress, primary, disabled, animated = false, expanded}: {
   label: string; icon: string; onPress: () => void; primary?: boolean; disabled?: boolean;
+  animated?: boolean; expanded?: boolean;
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label}
-      accessibilityState={{disabled}} disabled={disabled} onPress={onPress}
+      accessibilityState={{disabled, expanded}} disabled={disabled} onPress={onPress}
       style={({pressed}) => [styles.iconAction, primary && styles.iconPrimary,
         disabled && primary && styles.iconInactive, pressed && styles.iconPressed]}>
-      <Text style={[styles.icon, primary && styles.primaryText, disabled && styles.iconDisabled]}>{icon}</Text>
+      <Animated.Text key={icon}
+        entering={animated ? FadeIn.duration(150).reduceMotion(ReduceMotion.System) : undefined}
+        exiting={animated ? FadeOut.duration(100).reduceMotion(ReduceMotion.System) : undefined}
+        style={[styles.icon, primary && styles.primaryText, disabled && styles.iconDisabled]}>{icon}</Animated.Text>
     </Pressable>
   );
 }
@@ -91,16 +95,31 @@ export function MessageView({message, onDecision, canDecide}: {
     <View style={message.role === 'user' ? styles.user : styles.assistant}>
       {message.role === 'user'
         ? <Text selectable style={ui.text}>{message.content}</Text>
-        : <Markdown style={markdownStyles}>{message.content}</Markdown>}
+        : <View>
+            <Text style={styles.assistantLabel}>jcode</Text>
+            <Markdown style={markdownStyles}>{message.content}</Markdown>
+          </View>}
     </View>
   );
 }
 
-export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onAdd, onRemove, agentMode, onMode, reduceMotion = false}: {
+export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, active = true, reduceMotion = false}: {
   draft: string; onChange: (value: string) => void; onSend: () => void; onStop: () => void;
   busy: boolean; disabled: boolean; canStop: boolean; attachments?: DraftAttachment[];
-  onAdd?: () => void; onRemove?: (uri: string) => void; agentMode?: 'plan' | 'execute'; onMode?: () => void; reduceMotion?: boolean;
+  onPick?: (kind: 'photo' | 'file') => void; onRemove?: (uri: string) => void;
+  agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void;
+  active?: boolean; reduceMotion?: boolean;
 }) {
+  const [menu, setMenu] = useState<'attachment' | 'mode'>();
+  useEffect(() => {
+    if (!active || busy) setMenu(undefined);
+    if (!active || !menu || busy) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      setMenu(undefined);
+      return true;
+    });
+    return () => back.remove();
+  }, [active, busy, menu]);
   const [inputHeight, setInputHeight] = useState(48);
   const height = useSharedValue(48);
   useEffect(() => {
@@ -113,11 +132,32 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
 
   return (
     <View style={styles.composer}>
-      {attachments.length > 0 && <View style={styles.attachments}>
+      {menu && <Animated.View key={menu} accessibilityViewIsModal
+        entering={reduceMotion ? undefined : FadeInDown.duration(170).reduceMotion(ReduceMotion.System)}
+        exiting={reduceMotion ? undefined : FadeOutDown.duration(120).reduceMotion(ReduceMotion.System)}
+        style={styles.composerMenu}>
+        {menu === 'attachment' ? (
+          <>
+            <Action label="Foto" onPress={() => {setMenu(undefined); onPick?.('photo');}} />
+            <Action label="File" onPress={() => {setMenu(undefined); onPick?.('file');}} />
+          </>
+        ) : (
+          <>
+            <Action label="Plan" primary={agentMode === 'plan'}
+              onPress={() => {setMenu(undefined); onMode?.('plan');}} />
+            <Action label="Execute" primary={agentMode === 'execute'}
+              onPress={() => {setMenu(undefined); onMode?.('execute');}} />
+          </>
+        )}
+      </Animated.View>}
+      <Animated.View style={styles.attachments}
+        layout={reduceMotion ? undefined : LinearTransition.duration(165).reduceMotion(ReduceMotion.System)}>
         {attachments.map((item, index) => (
           <Animated.View key={item.uri} style={styles.attachment}
             entering={reduceMotion ? undefined : FadeInDown.duration(150)
-              .delay(Math.min(index, 3) * 30).reduceMotion(ReduceMotion.System)}>
+              .delay(Math.min(index, 3) * 30).reduceMotion(ReduceMotion.System)}
+            exiting={reduceMotion ? undefined : FadeOutDown.duration(130).reduceMotion(ReduceMotion.System)}
+            layout={reduceMotion ? undefined : LinearTransition.duration(165).reduceMotion(ReduceMotion.System)}>
             {item.type.startsWith('image/')
               ? <Image source={{uri: item.uri}} style={styles.thumb} />
               : <Text style={styles.fileGlyph}>▣</Text>}
@@ -128,25 +168,29 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
             <IconAction label={`Hapus ${item.name}`} icon="×" onPress={() => onRemove?.(item.uri)} />
           </Animated.View>
         ))}
-      </View>}
+      </Animated.View>
       <View style={styles.composerRow}>
-        {onAdd && <IconAction label="Tambah lampiran" icon="+" disabled={busy} onPress={onAdd} />}
+        {onPick && <IconAction label="Tambah lampiran" icon={menu === 'attachment' ? '×' : '+'}
+          expanded={menu === 'attachment'} disabled={busy}
+          onPress={() => setMenu(current => current === 'attachment' ? undefined : 'attachment')} />}
         {onMode && <Pressable accessibilityRole="button"
           accessibilityLabel={`Pilih mode, saat ini ${agentMode === 'plan' ? 'Plan' : 'Execute'}`}
-          disabled={busy} onPress={onMode} style={styles.modeButton}>
+          accessibilityState={{disabled: busy, expanded: menu === 'mode'}} disabled={busy}
+          onPress={() => setMenu(current => current === 'mode' ? undefined : 'mode')} style={styles.modeButton}>
           <Text numberOfLines={1} style={styles.modeChip}>
             {agentMode === 'plan' ? 'Plan' : 'Exec'} ⌄
           </Text>
         </Pressable>}
         <Animated.View style={[styles.inputWrapper, animatedInput]}>
-          <TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={onChange}
+          <TextInput accessibilityLabel="Prompt untuk jcode" multiline value={draft} onChangeText={value => {setMenu(undefined); onChange(value);}}
+            onFocus={() => setMenu(undefined)}
             onContentSizeChange={event => {
               setInputHeight(Math.max(48, Math.min(112, Math.ceil(event.nativeEvent.contentSize.height))));
             }}
             scrollEnabled={inputHeight >= 112}
             placeholder="Kirim pesan ke jcode…" placeholderTextColor={colors.secondary} style={styles.input} />
         </Animated.View>
-        <IconAction label={busy ? 'Stop' : 'Kirim'} icon={busy ? '■' : '↑'} primary onPress={busy ? onStop : onSend}
+        <IconAction label={busy ? 'Stop' : 'Kirim'} icon={busy ? '■' : '↑'} primary animated={!reduceMotion} onPress={busy ? onStop : onSend}
           disabled={busy ? !canStop : disabled || hasPendingAttachments || (!draft.trim() && !attachments.length)} />
       </View>
     </View>
@@ -170,21 +214,25 @@ const styles = StyleSheet.create({
   iconPrimary: {backgroundColor: colors.accent},
   iconInactive: {backgroundColor: colors.raised},
   iconPressed: {opacity: 0.68},
-  icon: {fontSize: 24, lineHeight: 30, color: colors.text, textAlign: 'center', fontWeight: '700'},
+  icon: {position: 'absolute', fontSize: 24, lineHeight: 30, color: colors.text, textAlign: 'center', fontWeight: '700'},
   iconDisabled: {color: colors.secondary},
   primary: {backgroundColor: colors.accent},
   primaryText: {color: '#0D1117'},
   disabled: {opacity: 0.45},
   user: {alignSelf: 'flex-end', maxWidth: '88%', backgroundColor: colors.raised, padding: 13, borderRadius: 18},
   assistant: {gap: 8, alignSelf: 'stretch', paddingVertical: 4},
+  assistantLabel: {fontSize: 12, color: colors.secondary, fontWeight: '700', marginBottom: 4},
   card: {gap: 5, backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1, borderRadius: 14, padding: 13},
   label: {color: colors.accent, fontWeight: '700', fontSize: 15},
   added: {backgroundColor: '#17352b', color: '#b1f2d3', fontFamily: 'monospace'},
   removed: {backgroundColor: '#382226', color: colors.danger, fontFamily: 'monospace'},
   tool: {borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: 10},
   buttons: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8},
-  composer: {gap: 8, borderRadius: 22,
+  composer: { borderRadius: 22,
     borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panel, padding: 6},
+  composerMenu: {position: 'absolute', bottom: '100%', left: 0, marginBottom: 8,
+    minWidth: 160, padding: 6, gap: 4, borderRadius: 16, elevation: 6, zIndex: 2,
+    backgroundColor: colors.panel, borderColor: colors.border, borderWidth: 1},
   composerRow: {flexDirection: 'row', alignItems: 'flex-end', gap: 4},
   modeButton: {minHeight: 48, minWidth: 48, justifyContent: 'center'},
   modeChip: {paddingHorizontal: 7, paddingVertical: 5, borderRadius: 10,
