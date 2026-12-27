@@ -167,7 +167,7 @@ function Chat() {
       return;
     }
     if (frame.session_id && frame.session_id === attachedSession.current && !turn.current &&
-      ((frame.ev === 'session_status' && /generating|tool_running|waiting.*approval/.test(frame.status ?? '')) ||
+      ((frame.ev === 'session_status' && /^(running|generating|tool_running|waiting.*approval)$/.test(frame.status ?? '')) ||
         frame.ev === 'permission_request' || frame.ev === 'text_delta')) {
       turn.current = {id: String(++nextTurn.current), session: frame.session_id, segment: 0};
       setBusy(true);

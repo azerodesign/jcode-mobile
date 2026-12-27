@@ -269,7 +269,10 @@ test('restores saved history and draft without resending a prompt on cold launch
       get_history: {ev: 'history', messages: [{role: 'assistant', content: 'Riwayat pulih'}]},
       ping: {ev: 'pong'},
     };
-    return {id, written: Promise.resolve().then(() => deliver({...replies[req], reply_to: id}))};
+    return {id, written: Promise.resolve().then(() => {
+      deliver({...replies[req], reply_to: id});
+      if (req === 'attach_session') deliver({ev: 'session_status', session_id: session.session_id, status: 'running'});
+    })};
   });
   let app: ReactTestRenderer.ReactTestRenderer | undefined;
   try {
@@ -279,6 +282,7 @@ test('restores saved history and draft without resending a prompt on cold launch
     expect(send).not.toHaveBeenCalledWith('prompt', expect.anything());
     expect(JSON.stringify(app!.toJSON())).toContain('Riwayat pulih');
     expect(JSON.stringify(app!.toJSON())).toContain('Draf tersimpan');
+    expect(app!.root.findByType(PromptInput).props.busy).toBe(true);
   } finally {
     if (app) await act(async () => app?.unmount());
     storage.mockImplementation(async () => null);
