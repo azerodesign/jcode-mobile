@@ -11,6 +11,7 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
 import org.json.JSONObject
 import android.util.Base64
+import android.util.Log
 import java.io.BufferedWriter
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -79,11 +80,12 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                 val output = active.socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 if (secret.isNotBlank()) {
                     error = "Relay tidak membalas autentikasi. Cek apakah port ini milik jcode-relay."
+                    Log.i("JcodeRelay", "handshake tcp_connected auth_sending")
                     output.write(JSONObject().put("auth", secret).toString())
                     output.newLine()
                     output.flush()
                     when (JSONObject(input.readLine() ?: "{}").optString("ev")) {
-                        "relay_ok" -> Unit
+                        "relay_ok" -> Log.i("JcodeRelay", "handshake relay_ok")
                         "relay_denied" -> {
                             error = "Token ditolak relay. Masukkan kembali token dari mesin yang menjalankan relay."
                             throw IllegalStateException(error)
@@ -106,6 +108,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                 output.write(hello.toString())
                 output.newLine()
                 output.flush()
+                Log.i("JcodeRelay", "handshake hello_sent")
                 val greeting = generateSequence { input.readLine() }
                     .take(32)
                     .filter { it.isNotBlank() }
@@ -115,6 +118,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                         event == "hello_ok" || event == "error" || event == "relay_denied"
                     } ?: throw IllegalStateException(error)
                 check(greeting.optString("ev") == "hello_ok")
+                Log.i("JcodeRelay", "handshake hello_ok")
 
                 synchronized(this) {
                     check(connection === active)
@@ -140,6 +144,7 @@ class RelayModule(private val context: ReactApplicationContext) : ReactContextBa
                         is SocketTimeoutException -> "$error Waktu tunggu habis."
                         else -> error
                     }
+                    Log.w("JcodeRelay", "handshake_failed stage=pre_ready reason=${cause::class.simpleName}")
                     promise.reject("RELAY_CONNECTION", message)
                 }
             } finally {
