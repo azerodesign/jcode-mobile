@@ -1,7 +1,7 @@
-## jcode-mobile v0.3.8
+## jcode-mobile v0.3.9
 
-- Sesi terakhir dan draf disimpan per profil relay. Setelah Android menutup proses aplikasi atau koneksi putus, aplikasi mencoba menyambung ulang dan memuat riwayat sesi.
-- Pemilih model menampilkan provider dan rute yang dilaporkan host serta menyediakan pencarian.
-- Menu `@` memuat repo workspace dan daftar repo akun GitHub yang aktif pada host. Menu `/` memuat katalog jcode dan menandai perintah yang perlu terminal.
-
-Sinkronisasi GitHub dan katalog CLI memerlukan [bridge penemuan di host](https://github.com/azerodesign/jcode-mobile/blob/v0.3.8/docs/TAILSCALE.md#sinkronisasi-github-dan-katalog-cli). Gunakan **Pengaturan → Cek pembaruan** untuk memasang APK.
+- Pemilih model hanya menawarkan model yang dilaporkan bisa dipakai oleh
+  runtime jcode di host sesi. Model aktif tetap terlihat saat host belum
+  menyediakan informasi rute.
+- Pengaturan menampilkan ukuran unduhan APK dan persentase saat ukuran
+  total tersedia. Status verifikasi muncul sebelum Android membuka installer.

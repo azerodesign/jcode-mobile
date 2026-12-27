@@ -206,7 +206,11 @@ test('model picker creates a session, lists models, and waits for set_model ackn
     const written = Promise.resolve().then(() => {
       const replies: Record<string, relay.Frame> = {
         create_session: {ev: 'attached', session: {session_id: 'session-1', title: 'Chat baru'}},
-        list_models: {ev: 'models', models: ['model-a', 'model-b'], current: 'model-a'},
+        list_models: {ev: 'models', models: ['model-a', 'model-b', 'model-unavailable', 'model-unverified'], current: 'model-a'},
+        get_runtime_info: {ev: 'runtime_info', model: 'model-a', provider: 'Provider A', routes: [
+          {model: 'model-b', provider: 'Provider B', api_method: 'api', available: true},
+          {model: 'model-unavailable', provider: 'Provider B', api_method: 'api', available: false},
+        ]},
         set_model: {ev: 'ok'},
         rename_session: {ev: 'ok'},
         ping: {ev: 'pong'},
@@ -221,7 +225,9 @@ test('model picker creates a session, lists models, and waits for set_model ackn
     const button = app!.root.findAllByType(IconAction).find(item => item.props.label === 'Pilih model')!;
     await act(async () => button.props.onPress());
     expect(send).toHaveBeenCalledWith('list_models', {session_id: 'session-1'});
-    const next = app!.root.findAllByType(MenuRow).find(item => item.props.label === 'model-b')!;
+    const rows = app!.root.findAllByType(MenuRow);
+    expect(rows.some(item => ['model-unavailable', 'model-unverified'].includes(item.props.label))).toBe(false);
+    const next = rows.find(item => item.props.label === 'model-b')!;
     await act(async () => next.props.onPress());
     expect(send).toHaveBeenCalledWith('set_model', {session_id: 'session-1', model: 'model-b'});
     expect(app!.root.findAllByType(IconAction).some(item => item.props.label === 'Model, saat ini model-b')).toBe(true);

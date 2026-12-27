@@ -5,12 +5,15 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -46,6 +49,7 @@ class AppUpdateModule(private val context: ReactApplicationContext) :
                 val folder = File(context.cacheDir, "updates").apply { mkdirs() }
                 download = File.createTempFile("jcode-mobile-", ".apk", folder)
                 downloadApk(url, download)
+                progress("verifying", 0, 0)
                 error = "APK tidak cocok dengan aplikasi terpasang atau versinya tidak lebih baru."
                 verifyApk(download)
                 error = "Installer Android gagal dibuka."
@@ -61,23 +65,45 @@ class AppUpdateModule(private val context: ReactApplicationContext) :
         }
     }
 
+    private fun progress(stage: String, bytes: Long, total: Long) {
+        if (!context.hasActiveReactInstance()) return
+        val event = Arguments.createMap().apply {
+            putString("stage", stage)
+            putDouble("bytes", bytes.toDouble())
+            putDouble("total", total.toDouble())
+        }
+        context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit("JcodeUpdateProgress", event)
+    }
+
     private fun downloadApk(url: String, file: File) {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
             check(connection.responseCode == HttpURLConnection.HTTP_OK)
+            val total = connection.contentLengthLong.coerceAtLeast(0)
+            check(total <= MAX_APK_BYTES)
+            progress("downloading", 0, total)
             connection.inputStream.use { input ->
                 file.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var size = 0L
+                    var lastReport = SystemClock.elapsedRealtime()
                     while (true) {
                         val count = input.read(buffer)
                         if (count < 0) break
                         size += count
                         check(size <= MAX_APK_BYTES)
                         output.write(buffer, 0, count)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastReport >= 200) {
+                            progress("downloading", size, total)
+                            lastReport = now
+                        }
                     }
+                    check(total == 0L || size == total)
+                    progress("downloading", size, total)
                 }
             }
         } finally {

@@ -12,7 +12,8 @@ import {launchImageLibrary} from 'react-native-image-picker';
 import {pick} from '@react-native-documents/picker';
 import {frameToChatEvents} from './src/ai-sdk-transport';
 import {checkAppUpdate, installAppUpdate} from './src/app-updates';
-import type {AppUpdate} from './src/app-updates';
+import type {AppUpdate, UpdateProgress} from './src/app-updates';
+import {version as appVersion} from './package.json';
 import {githubRepository, mentionSuffix, resolveHostCommand, requiresCommandConfirmation} from './src/composer-context';
 import type {HostCommand} from './src/composer-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -76,6 +77,7 @@ function Chat() {
   const [update, setUpdate] = useState<AppUpdate>();
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateStatus, setUpdateStatus] = useState('');
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress>();
   const [working, setWorking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -372,15 +374,19 @@ function Chat() {
   async function installUpdate() {
     if (!update) return;
     setUpdateBusy(true);
-    setUpdateStatus('Mengunduh dan memeriksa APK…');
+    setUpdateStatus('Menyiapkan unduhan APK…');
     try {
-      const result = await installAppUpdate(update);
+      const result = await installAppUpdate(update, progress => {
+        setUpdateProgress(progress);
+        setUpdateStatus(progress.stage === 'verifying' ? 'Memeriksa APK…' : 'Mengunduh APK…');
+      });
       setUpdateStatus(result === 'permission'
         ? 'Izinkan instalasi dari jcode-mobile di Android, lalu ketuk Unduh dan pasang lagi.'
         : 'Lanjutkan di installer Android.');
     } catch (reason) {
       setUpdateStatus(reason instanceof Error ? reason.message : 'Pembaruan gagal.');
     } finally {
+      setUpdateProgress(undefined);
       setUpdateBusy(false);
     }
   }
@@ -724,7 +730,7 @@ function Chat() {
         throw new Error('API jcode tidak mengembalikan daftar model.');
       }
       setModels(reply.models.filter(model => typeof model === 'string'));
-      if (runtime?.ev === 'runtime_info') setRoutes(runtime.routes ?? []);
+      if (runtime?.ev === 'runtime_info') setRoutes((runtime.routes ?? []).filter(route => route.available === true));
       const provider = runtime?.provider;
       if (provider) setProviders(items => ({...items, [id]: provider}));
       const current = runtime?.model || reply.current;
@@ -972,16 +978,19 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
 
   const activeModel = session ? activeModels[session.session_id] : undefined;
   const activeProvider = session ? providers[session.session_id] : undefined;
-  const modelRows = models.flatMap(model => {
+  const modelRows = [...new Set([...models, ...(activeModel ? [activeModel] : [])])].flatMap(model => {
     const matching = routes.filter(route => route.model === model);
-    if (!matching.length) return [{model, provider: '', method: '', available: true, mapped: false}];
+    if (!matching.length) return model === activeModel
+      ? [{model, provider: activeProvider ?? '', method: '', currentOnly: true}] : [];
     return [...new Set(matching.map(route => route.provider))].map(provider => {
       const entries = matching.filter(route => route.provider === provider);
       return {model, provider, method: [...new Set(entries.map(route => route.api_method))].join(' / '),
-        available: entries.some(route => route.available), mapped: true};
+        currentOnly: false};
     });
   }).filter(item => `${item.model} ${item.provider}`.toLowerCase().includes(modelSearch.trim().toLowerCase()));
   const modelProviders = [...new Set(modelRows.map(item => item.provider))];
+  const updatePercent = updateProgress?.stage === 'downloading' && updateProgress.total > 0
+    ? Math.min(100, Math.floor(updateProgress.bytes * 100 / updateProgress.total)) : undefined;
   const activeArtifact = artifacts.find(item => item.id === artifactDetail);
   const status = restoring ? 'Memulihkan sesi…' : mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : reconnecting ? 'Menyambungkan ulang…' : 'Belum terhubung';
 
@@ -1086,14 +1095,15 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
             <TextInput accessibilityLabel="Cari model atau provider" value={modelSearch} onChangeText={setModelSearch}
               style={styles.field} placeholder="Cari model atau provider" placeholderTextColor={colors.secondary} />
             {working ? <Text style={ui.muted}>Memuat model…</Text> :
-              modelRows.length === 0 ? <Text style={ui.muted}>Tidak ada model yang cocok.</Text> :
+              modelRows.length === 0 ? <Text style={ui.muted}>{modelSearch.trim()
+                ? 'Tidak ada model yang cocok.' : 'Host jcode belum melaporkan model yang siap dipakai.'}</Text> :
               modelProviders.map(provider => <View key={provider} style={styles.settingsCard}>
                 <Text style={styles.fieldLabel}>{provider || 'Provider belum dilaporkan'}</Text>
                 {modelRows.filter(item => item.provider === provider).map(item => (
                   <MenuRow key={`${item.model}:${item.method}`} icon="model" label={item.model}
-                    detail={[item.method, item.available ? '' : 'Tidak tersedia'].filter(Boolean).join(' · ')}
+                    detail={item.method || (item.currentOnly ? 'Model aktif di host' : undefined)}
                     selected={item.model === activeModel && (!activeProvider || activeProvider === provider)}
-                    disabled={!item.available} onPress={() => selectModel(item.model)} />
+                    disabled={item.currentOnly} onPress={() => selectModel(item.model)} />
                 ))}
               </View>)}
           </ScrollView> : panel === 'artifacts' ?
@@ -1147,10 +1157,20 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
                   {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)},
                 ])} />
             </View>
-            <Text style={styles.fieldLabel}>Aplikasi · 0.3.8</Text>
+            <Text style={styles.fieldLabel}>Aplikasi · {appVersion}</Text>
             <View style={styles.settingsCard}>
               <Action label="Cek pembaruan" icon="update" onPress={checkUpdate} disabled={updateBusy} />
               {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
+              {updateProgress?.stage === 'downloading' && <View accessibilityRole="progressbar"
+                accessibilityLabel="Unduhan APK" accessibilityValue={updatePercent === undefined
+                  ? {text: `${(updateProgress.bytes / 1048576).toFixed(1)} MiB`}
+                  : {min: 0, max: 100, now: updatePercent}}>
+                {updatePercent !== undefined && <View style={styles.updateTrack}>
+                  <View style={[styles.updateFill, {width: `${updatePercent}%`}]} />
+                </View>}
+                <Text style={ui.muted}>{(updateProgress.bytes / 1048576).toFixed(1)} MiB{updatePercent !== undefined
+                  ? ` / ${(updateProgress.total / 1048576).toFixed(1)} MiB · ${updatePercent}%` : ''}</Text>
+              </View>}
               {update && <Action label="Unduh dan pasang" primary icon="update" onPress={installUpdate} disabled={updateBusy} />}
             </View>
           </ScrollView> : panel === 'pairing' ?
@@ -1219,6 +1239,8 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  updateTrack: {height: 5, borderRadius: 3, backgroundColor: colors.bg, overflow: 'hidden', marginBottom: 8},
+  updateFill: {height: 5, backgroundColor: colors.accent},
   safe: {flex: 1, backgroundColor: colors.bg},
   layout: {flex: 1},
   stretch: {flex: 1},

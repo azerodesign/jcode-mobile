@@ -1,4 +1,4 @@
-import {NativeModules} from 'react-native';
+import {DeviceEventEmitter, NativeModules} from 'react-native';
 import {version as installedVersion} from '../package.json';
 
 const repository = 'azerodesign/jcode-mobile';
@@ -34,6 +34,15 @@ export async function checkAppUpdate() {
   return findAppUpdate(await response.json());
 }
 
-export function installAppUpdate(update: AppUpdate): Promise<'permission' | 'installer'> {
-  return NativeModules.JcodeAppUpdate.installRelease(update.url);
+export type UpdateProgress = {stage: 'downloading' | 'verifying'; bytes: number; total: number};
+
+export async function installAppUpdate(
+  update: AppUpdate, onProgress: (progress: UpdateProgress) => void,
+): Promise<'permission' | 'installer'> {
+  const subscription = DeviceEventEmitter.addListener('JcodeUpdateProgress', onProgress);
+  try {
+    return await NativeModules.JcodeAppUpdate.installRelease(update.url);
+  } finally {
+    subscription.remove();
+  }
 }
