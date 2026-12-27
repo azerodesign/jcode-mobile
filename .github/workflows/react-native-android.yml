@@ -5,6 +5,7 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
     paths:
       - 'mobile/**'
+      - 'tools/*mobile_bridge.py'
       - '.github/workflows/react-native-android.yml'
   workflow_dispatch:
 
@@ -35,6 +36,9 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test -- --runInBand
+      - name: Test host bridge
+        working-directory: .
+        run: python3 -m unittest discover -s tools -p test_mobile_bridge.py
       - name: Build standalone APK
         working-directory: mobile/android
         run: ./gradlew :app:assembleRelease --stacktrace -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64

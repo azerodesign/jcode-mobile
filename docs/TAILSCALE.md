@@ -76,3 +76,31 @@ Do not expose TCP port `7331` on the public interface or router port-forward it.
 - `relay_denied`: re-enter the exact token generated for the running relay.
 - API socket error: start `jcode api-bridge` and check
   `$XDG_RUNTIME_DIR/jcode-api.sock`.
+
+## Sinkronisasi GitHub dan katalog CLI
+
+Jalankan bridge penemuan dengan Python 3.11+ pada mesin dan akun OS yang
+menjalankan jcode. Biarkan API jcode yang asli tetap berjalan. Gunakan
+checkout sumber yang dipakai untuk membangun versi jcode yang terpasang.
+
+```bash
+python3 tools/mobile_bridge.py \
+  --upstream "$XDG_RUNTIME_DIR/jcode-api.sock" \
+  --listen "$XDG_RUNTIME_DIR/jcode-mobile-api.sock" \
+  --jcode-source /path/to/jcode
+```
+
+Arahkan argumen socket relay ke `$XDG_RUNTIME_DIR/jcode-mobile-api.sock`,
+lalu restart relay dan sambungkan ulang aplikasi. Tetap gunakan alamat
+Tailscale dan token relay yang sama. Jalankan bridge melalui pengelola
+layanan host jika ingin proses bertahan setelah terminal ditutup.
+
+Menu `@` memakai remote GitHub dari workspace sesi dan akun yang aktif
+di `gh auth status` pada host. Bridge mengirim nama repo dan akun ke
+perangkat yang berhasil pairing. Akses `gh` diperlukan untuk daftar repo
+akun. Repo workspace masih tersedia saat akun `gh` belum login.
+
+Menu `/` menyinkronkan perintah bawaan dan alias dari registry jcode.
+Perintah yang memiliki tindakan mobile dapat dijalankan dari aplikasi.
+Entri terminal dapat dicari untuk menemukan nama dan keterangannya.
+Jika `--jcode-source` dihilangkan, bridge tetap menyediakan konteks GitHub.

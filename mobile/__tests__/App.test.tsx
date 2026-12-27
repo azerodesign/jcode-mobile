@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React from 'react';
 import {Alert, TextInput} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
@@ -237,6 +238,50 @@ test('model picker creates a session, lists models, and waits for set_model ackn
     }
   } finally {
     if (app) await act(async () => app?.unmount());
+    send.mockReset();
+    connect.mockReset();
+  }
+});
+
+test('restores saved history and draft without resending a prompt on cold launch', async () => {
+  const load = jest.mocked(relay.loadProfiles);
+  const connect = jest.mocked(relay.connectProfile);
+  const listen = jest.mocked(relay.listen);
+  const send = jest.mocked(relay.send);
+  const storage = jest.mocked(AsyncStorage.getItem);
+  const session = {session_id: 'previous', title: 'Perbaiki build'};
+  const profile = {id: 'relay-1', name: 'VPS', host: 'relay.example', port: 7331,
+    hasToken: true, autoReconnect: true};
+  load.mockResolvedValueOnce({profiles: [profile], lastProfileId: profile.id});
+  connect.mockResolvedValueOnce('jcode');
+  storage.mockImplementation(async key => {
+    if (key === 'jcode.last-session.relay-1') return JSON.stringify(session);
+    if (key === 'jcode.draft.relay-1.previous') return 'Draf tersimpan';
+    return null;
+  });
+  let deliver!: (frame: relay.Frame) => void;
+  let sequence = 0;
+  listen.mockImplementationOnce(onFrame => {deliver = onFrame; return () => {};});
+  send.mockImplementation(req => {
+    const id = ++sequence;
+    const replies: Record<string, relay.Frame> = {
+      attach_session: {ev: 'attached', session},
+      get_history: {ev: 'history', messages: [{role: 'assistant', content: 'Riwayat pulih'}]},
+      ping: {ev: 'pong'},
+    };
+    return {id, written: Promise.resolve().then(() => deliver({...replies[req], reply_to: id}))};
+  });
+  let app: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await act(async () => {app = ReactTestRenderer.create(<App />);});
+    expect(send).toHaveBeenCalledWith('attach_session', {session_id: session.session_id});
+    expect(send).toHaveBeenCalledWith('get_history', {session_id: session.session_id});
+    expect(send).not.toHaveBeenCalledWith('prompt', expect.anything());
+    expect(JSON.stringify(app!.toJSON())).toContain('Riwayat pulih');
+    expect(JSON.stringify(app!.toJSON())).toContain('Draf tersimpan');
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    storage.mockImplementation(async () => null);
     send.mockReset();
     connect.mockReset();
   }

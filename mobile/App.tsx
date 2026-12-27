@@ -13,7 +13,8 @@ import {pick} from '@react-native-documents/picker';
 import {frameToChatEvents} from './src/ai-sdk-transport';
 import {checkAppUpdate, installAppUpdate} from './src/app-updates';
 import type {AppUpdate} from './src/app-updates';
-import {githubRepository, mentionSuffix, parseSlashCommand, requiresCommandConfirmation} from './src/composer-context';
+import {githubRepository, mentionSuffix, resolveHostCommand, requiresCommandConfirmation} from './src/composer-context';
+import type {HostCommand} from './src/composer-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type ActiveTurn = {id: string; session?: string; segment: number};
@@ -21,6 +22,34 @@ type Artifact = {id: string; sessionId?: string; name: string; summary: string; 
 type Pending = {resolve: (frame: Frame) => void; reject: (error: Error) => void};
 type Mode = 'offline' | 'demo' | 'live';
 type AgentMode = 'plan' | 'execute';
+
+const lastSessionKey = (profile: string) => `jcode.last-session.${profile}`;
+const draftStorageKey = (profile: string, session: string) => `jcode.draft.${profile}.${session}`;
+
+async function readLastSession(profile: string): Promise<Session | undefined> {
+  const raw = await AsyncStorage.getItem(lastSessionKey(profile)).catch(() => null);
+  if (!raw) return;
+  try {
+    const value = JSON.parse(raw) as Session;
+    if (typeof value.session_id === 'string' && value.session_id) return value;
+  } catch {
+    // An unreadable local pointer can be replaced by opening a session.
+  }
+}
+
+function historyMessages(history: Frame): Message[] {
+  return (history.messages ?? []).flatMap((item, index): Message[] => {
+    if (typeof item.content !== 'string') return [];
+    if (item.role === 'user' || item.role === 'assistant') {
+      return [{id: `history:${index}`, role: item.role, content: item.content}];
+    }
+    if (item.role === 'tool' && item.tool) {
+      return [{id: `history:tool:${index}`, role: 'tool', content: item.content,
+        tool: {name: item.tool.name, status: /^error:/i.test(item.content) ? 'error' : 'done'}}];
+    }
+    return [];
+  });
+}
 
 function Chat() {
   const [mode, setMode] = useState<Mode>('offline');
@@ -38,6 +67,8 @@ function Chat() {
   const [token, setToken] = useState('');
   const [savedToken, setSavedToken] = useState(false);
   const [reconnectWanted, setReconnectWanted] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const recovery = useRef<{id: string; frames: Frame[]} | undefined>(undefined);
   const [reconnecting, setReconnecting] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   const endpoint = useRef<string | undefined>(undefined);
@@ -57,6 +88,12 @@ function Chat() {
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [capabilities, setCapabilities] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
+  const [routes, setRoutes] = useState<NonNullable<Frame['routes']>>([]);
+  const [modelSearch, setModelSearch] = useState('');
+  const [providers, setProviders] = useState<Record<string, string>>({});
+  const [hostCommands, setHostCommands] = useState<HostCommand[]>([]);
+  const [github, setGithub] = useState<{repo?: string; account?: string; repos: string[]; hasMore: boolean; unavailable?: boolean}>({repos: [], hasMore: false});
+  const [githubPage, setGithubPage] = useState(1);
   const [activeModels, setActiveModels] = useState<Record<string, string>>({});
   const [modelSession, setModelSession] = useState<string>();
   const [githubInput, setGithubInput] = useState('');
@@ -77,6 +114,8 @@ function Chat() {
 
   function changeDraft(value: string, key = draftKey) {
     drafts.current.set(key, value);
+    const id = connectedProfile.current ?? endpoint.current;
+    if (id && mode !== 'demo') AsyncStorage.setItem(draftStorageKey(id, key), value).catch(() => undefined);
     setDraft(value);
   }
 
@@ -110,13 +149,28 @@ function Chat() {
     if (frame.ev === 'model_info' && frame.session_id && frame.model) {
       const {session_id: id, model} = frame;
       setActiveModels(current => ({...current, [id]: model}));
+      const provider = frame.provider;
+      if (provider) setProviders(current => ({...current, [id]: provider}));
     }
     if (frame.reply_to !== undefined) {
       const request = pending.current.get(frame.reply_to);
       if (request) {
-        if (frame.ev === 'error') request.reject(new Error('Server menolak permintaan.'));
+        if (frame.ev === 'error') request.reject(Object.assign(
+          new Error(frame.message || 'Server menolak permintaan.'), {code: frame.code}));
         else request.resolve(frame);
       }
+    }
+    const restoringSession = recovery.current;
+    if (!frame.reply_to && restoringSession && frame.session_id === restoringSession.id &&
+      ['session_status', 'text_delta', 'tool_start', 'tool_done', 'permission_request', 'turn_done'].includes(frame.ev)) {
+      restoringSession.frames.push(frame);
+      return;
+    }
+    if (frame.session_id && frame.session_id === attachedSession.current && !turn.current &&
+      ((frame.ev === 'session_status' && /generating|tool_running|waiting.*approval/.test(frame.status ?? '')) ||
+        frame.ev === 'permission_request' || frame.ev === 'text_delta')) {
+      turn.current = {id: String(++nextTurn.current), session: frame.session_id, segment: 0};
+      setBusy(true);
     }
     const active = turn.current;
     if (!active?.session || (frame.session_id && frame.session_id !== active.session)) return;
@@ -176,12 +230,20 @@ function Chat() {
       finish();
       requests.forEach(request => request.reject(new Error(message)));
     });
-    relay.loadProfiles().then(config => {
+    relay.loadProfiles().then(async config => {
       if (!mounted) return;
       setProfiles(config.profiles);
       const last = config.profiles.find(profile => profile.id === config.lastProfileId);
       endpoint.current = last?.id;
-      if (last?.autoReconnect) setReconnectWanted(true);
+      if (last) {
+        const previous = await readLastSession(last.id);
+        const cachedDraft = await AsyncStorage.getItem(draftStorageKey(last.id, previous?.session_id ?? 'new'));
+        if (!mounted) return;
+        attachedSession.current = previous?.session_id;
+        setSession(previous);
+        setDraft(cachedDraft ?? '');
+        if (last.autoReconnect) setReconnectWanted(true);
+      }
       editRelay(last ?? config.profiles[0]);
     }).catch(() => setError('Profil relay gagal dibaca.'));
     AsyncStorage.getItem('jcode.preferences').then(value => {
@@ -207,7 +269,11 @@ function Chat() {
 
   useEffect(() => {
     attachedSession.current = session?.session_id;
-  }, [session?.session_id]);
+    const id = connectedProfile.current;
+    if (id && mode === 'live' && session) {
+      AsyncStorage.setItem(lastSessionKey(id), JSON.stringify(session)).catch(() => undefined);
+    }
+  }, [session, mode]);
 
   useEffect(() => {
     const saved = endpoint.current;
@@ -224,19 +290,10 @@ function Chat() {
         if (cancelled || manualConnect.current) return;
         setServer(name);
         connectedProfile.current = saved;
-        const id = attachedSession.current;
-        if (id) {
-          try {
-            await request('attach_session', {session_id: id});
-          } catch {
-            if (cancelled) return;
-            setSession(undefined);
-            setThread([]);
-          }
-        }
+        setError('');
+        await restoreLastSession(saved, () => cancelled || manualConnect.current);
         if (cancelled) return;
         setMode('live');
-        setError('');
       } catch (reason) {
         if (cancelled) return;
         showError(reason);
@@ -348,6 +405,9 @@ function Chat() {
   }
 
   function resetConversation(next?: Session, nextMode = mode) {
+    const id = connectedProfile.current ?? endpoint.current;
+    if (!next && id && nextMode !== 'demo') AsyncStorage.removeItem(lastSessionKey(id)).catch(() => undefined);
+    attachedSession.current = next?.session_id;
     setSession(next);
     setThread([]);
     following.current = true;
@@ -427,7 +487,6 @@ function Chat() {
 
       if (connect) {
         const old = connectedProfile.current;
-        const sameSession = old === id && !endpointChanged;
         if (mode === 'live') setMode('offline');
         connectedProfile.current = undefined;
         const name = await relay.connectProfile(id);
@@ -435,15 +494,17 @@ function Chat() {
         endpoint.current = id;
         setReconnectWanted(profileAuto);
         setServer(name);
-        if (sameSession && session) {
-          try {
-            await request('attach_session', {session_id: session.session_id});
-          } catch {
-            resetConversation(undefined, 'live');
-          }
-        } else {
-          resetConversation(undefined, 'live');
+        if (old !== id || endpointChanged) {
+          drafts.current.clear();
+          setThread([]);
           setArtifacts([]);
+        }
+        try {
+          await restoreLastSession(id);
+        } catch (reason) {
+          await disconnectRelay(false);
+          setReconnectWanted(profileAuto);
+          throw reason;
         }
         setMode('live');
         setPanel('chat');
@@ -490,23 +551,124 @@ function Chat() {
     }
   }
 
+  async function restoreLastSession(profile: string, cancelled = () => false) {
+    const selected = await readLastSession(profile);
+    if (cancelled()) return;
+    if (!selected) {
+      setSession(undefined);
+      const cached = await AsyncStorage.getItem(draftStorageKey(profile, 'new'));
+      if (!cancelled()) setDraft(cached ?? '');
+      return;
+    }
+    await loadSession(selected, profile, cancelled);
+  }
+
+  async function loadSession(selected: Session, profile: string | undefined, cancelled = () => false) {
+    const id = selected.session_id;
+    const buffer = {id, frames: [] as Frame[]};
+    recovery.current = buffer;
+    setRestoring(true);
+    try {
+      const attached = await request('attach_session', {session_id: id});
+      if (cancelled()) return;
+      const next = attached.session ?? selected;
+      let history = await request('get_history', {session_id: id});
+      // A turn completed during recovery. Refresh once so its final text
+      // comes from history, rather than replaying the same streamed text.
+      let start = 0;
+      const finished = buffer.frames.map(frame => frame.ev).lastIndexOf('turn_done');
+      if (finished >= 0) {
+        start = finished + 1;
+        history = await request('get_history', {session_id: id});
+      }
+      if (cancelled()) return;
+      if (history.ev !== 'history') throw new Error('Riwayat sesi belum tersedia.');
+      const previousId = attachedSession.current;
+      const cached = profile ? await AsyncStorage.getItem(draftStorageKey(profile, id)) : null;
+      if (cancelled()) return;
+      attachedSession.current = id;
+      setSession(next);
+      setThread(historyMessages(history));
+      if (previousId !== id) setAttachments([]);
+      setDraft(drafts.current.get(id) ?? cached ?? '');
+      if (profile) AsyncStorage.setItem(lastSessionKey(profile), JSON.stringify(next)).catch(() => undefined);
+      if (recovery.current === buffer) recovery.current = undefined;
+      for (const frame of buffer.frames.slice(start)) onFrame(frame);
+    } catch (reason) {
+      if (cancelled()) return;
+      if ((reason as {code?: string})?.code === 'unknown_session') {
+        if (profile) await AsyncStorage.removeItem(lastSessionKey(profile)).catch(() => undefined);
+        attachedSession.current = undefined;
+        setSession(undefined);
+        setThread([]);
+        setDraft('');
+        setPanel('sessions');
+        setError('Sesi sebelumnya sudah tidak tersedia. Pilih sesi lain.');
+      } else {
+        throw reason;
+      }
+    } finally {
+      if (recovery.current === buffer) {
+        recovery.current = undefined;
+        setRestoring(false);
+      } else if (!recovery.current) {
+        setRestoring(false);
+      }
+    }
+  }
+
   async function selectSession(selected: Session) {
     setWorking(true);
     setError('');
+    setPanel('chat');
     try {
-      await request('attach_session', {session_id: selected.session_id});
-      const history = await request('get_history', {session_id: selected.session_id});
-      resetConversation(selected);
-      setThread((history.messages ?? []).flatMap((item, index) =>
-        typeof item.content === 'string' && (item.role === 'user' || item.role === 'assistant')
-          ? [{id: `history:${index}`, content: item.content, role: item.role}] : []));
-      setPanel('chat');
+      await loadSession(selected, connectedProfile.current);
     } catch (reason) {
+      const autoReconnect = reconnectWanted;
+      await disconnectRelay(false);
+      setReconnectWanted(autoReconnect);
       showError(reason);
     } finally {
       setWorking(false);
     }
   }
+
+  const catalogSupported = capabilities.includes('mobile_command_catalog');
+  const githubSupported = capabilities.includes('mobile_github_context');
+  const sessionId = session?.session_id;
+
+  useEffect(() => {
+    let current = true;
+    setHostCommands([]);
+    if (mode === 'live' && catalogSupported) {
+      request('mobile_command_catalog').then(reply => {
+        if (current && reply.ev === 'mobile_command_catalog') {
+          setHostCommands((reply.commands ?? []).filter(item =>
+            typeof item.name === 'string' && item.name.startsWith('/') && typeof item.help === 'string'));
+        }
+      }).catch(() => undefined);
+    }
+    return () => {current = false;};
+  }, [mode, catalogSupported]);
+
+  useEffect(() => {
+    setGithub({repos: [], hasMore: false});
+    setGithubPage(1);
+  }, [mode, githubSupported, sessionId]);
+
+  useEffect(() => {
+    if (mode !== 'live' || !githubSupported) return;
+    let current = true;
+    request('mobile_github_context', {session_id: sessionId, page: githubPage}).then(reply => {
+      if (!current || reply.ev !== 'mobile_github_context') return;
+      setGithub(old => ({
+        repo: reply.repo || undefined, account: reply.account || undefined,
+        repos: [...new Set([...(githubPage > 1 ? old.repos : []), ...(reply.repos ?? [])])],
+        hasMore: reply.has_more === true, unavailable: reply.unavailable,
+      }));
+    }).catch(() => {if (current) setGithub(old => ({...old, unavailable: true}));});
+    return () => {current = false;};
+  }, [mode, githubSupported, sessionId, githubPage]);
 
   const mentionQuery = mentionSuffix(draft);
   useEffect(() => {
@@ -535,6 +697,10 @@ function Chat() {
     const reply = await request('create_session', agentMode === 'plan' ? {read_only: true} : {});
     if (!reply.session?.session_id) throw new Error('jcode tidak mengembalikan ID sesi.');
     drafts.current.set(reply.session.session_id, draft);
+    const profile = connectedProfile.current;
+    if (profile) {
+      AsyncStorage.setItem(draftStorageKey(profile, reply.session.session_id), draft).catch(() => undefined);
+    }
     setSession(reply.session);
     return reply.session.session_id;
   }
@@ -542,19 +708,27 @@ function Chat() {
   async function openModels() {
     setPanel('models');
     setModels([]);
+    setRoutes([]);
+    setModelSearch('');
     setModelSession(undefined);
     setError('');
     if (mode !== 'live') return;
     setWorking(true);
     try {
       const id = await ensureControlSession();
-      const reply = await request('list_models', {session_id: id});
+      const [reply, runtime] = await Promise.all([
+        request('list_models', {session_id: id}),
+        request('get_runtime_info', {session_id: id}).catch(() => undefined),
+      ]);
       if (reply.ev !== 'models' || !Array.isArray(reply.models)) {
         throw new Error('API jcode tidak mengembalikan daftar model.');
       }
       setModels(reply.models.filter(model => typeof model === 'string'));
-      if (reply.current) {
-        const current = reply.current;
+      if (runtime?.ev === 'runtime_info') setRoutes(runtime.routes ?? []);
+      const provider = runtime?.provider;
+      if (provider) setProviders(items => ({...items, [id]: provider}));
+      const current = runtime?.model || reply.current;
+      if (current) {
         setActiveModels(items => ({...items, [id]: current}));
       }
       setModelSession(id);
@@ -584,9 +758,9 @@ function Chat() {
   }
 
   function runSlash(draftText: string) {
-    const {command, args} = parseSlashCommand(draftText);
+    const {entry, command, args} = resolveHostCommand(draftText, hostCommands);
     if (!command) {
-      setError('Perintah tidak dikenal. Ketik / untuk melihat daftar.');
+      setError(entry ? 'Perintah ini perlu dijalankan di terminal jcode.' : 'Perintah tidak dikenal. Ketik / untuk melihat daftar.');
       return;
     }
     if (command.group === 'local') {
@@ -683,8 +857,8 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
 
   async function submit() {
     const content = draft.trim();
-    if (working) return;
-    if (/^\/[a-z][a-z0-9-]*(?:\s|$)/i.test(content) || content === '/') {
+    if (working || restoring) return;
+    if (/^\/(?:[a-z][a-z0-9-]*|\?)(?:\s|$)/i.test(content) || content === '/') {
       if (attachments.length) setError('Lepas lampiran sebelum menjalankan perintah.');
       else if (!turn.current) runSlash(content);
       return;
@@ -797,8 +971,19 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
   }, [panel]);
 
   const activeModel = session ? activeModels[session.session_id] : undefined;
+  const activeProvider = session ? providers[session.session_id] : undefined;
+  const modelRows = models.flatMap(model => {
+    const matching = routes.filter(route => route.model === model);
+    if (!matching.length) return [{model, provider: '', method: '', available: true, mapped: false}];
+    return [...new Set(matching.map(route => route.provider))].map(provider => {
+      const entries = matching.filter(route => route.provider === provider);
+      return {model, provider, method: [...new Set(entries.map(route => route.api_method))].join(' / '),
+        available: entries.some(route => route.available), mapped: true};
+    });
+  }).filter(item => `${item.model} ${item.provider}`.toLowerCase().includes(modelSearch.trim().toLowerCase()));
+  const modelProviders = [...new Set(modelRows.map(item => item.provider))];
   const activeArtifact = artifacts.find(item => item.id === artifactDetail);
-  const status = mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : reconnecting ? 'Menyambungkan ulang…' : 'Belum terhubung';
+  const status = restoring ? 'Memulihkan sesi…' : mode === 'live' ? 'Terhubung' : mode === 'demo' ? 'Demo lokal' : reconnecting ? 'Menyambungkan ulang…' : 'Belum terhubung';
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -816,7 +1001,7 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
             <View style={styles.status}>
               <View style={[styles.dot, mode === 'live' && styles.liveDot,
                 mode === 'demo' && styles.demoDot]} />
-              <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{activeModel && panel === 'chat' ? `${status} · ${activeModel}` : status}</Text>
+              <Text numberOfLines={1} style={[ui.muted, styles.statusText]}>{activeModel && panel === 'chat' ? `${status} · ${activeProvider ? `${activeProvider} / ` : ''}${activeModel}` : status}</Text>
             </View>
           </View>
           {panel === 'chat' && <IconAction label="Artifacts" icon="artifacts" disabled={busy || working}
@@ -839,7 +1024,14 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
             onContentSizeChange={() => {
               if (following.current) scroll.current?.scrollToEnd({animated: false});
             }}>
-            {thread.length === 0 ? <View style={styles.empty}>
+            {thread.length === 0 && session && (restoring || mode === 'offline') ? (
+              <View style={styles.empty}>
+                <Text style={styles.lead}>{session.title || 'Sesi terakhir'}</Text>
+                <Text style={ui.muted}>{restoring ? 'Memulihkan riwayat…' : 'Hubungkan relay untuk membuka riwayat.'}</Text>
+                {mode === 'offline' && !reconnecting &&
+                  <Action label="Buka pengaturan relay" onPress={() => setPanel('pairing')} />}
+              </View>
+            ) : thread.length === 0 ? <View style={styles.empty}>
               <JcodeMark large />
               <Text style={styles.lead}>Mau kerjain apa?</Text>
               <Text style={[ui.muted, styles.intro]}>{mode === 'offline' ?
@@ -874,12 +1066,13 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
               scroll.current?.scrollToEnd({animated: !reduceMotion});
             }} />}
             <PromptInput draft={draft} onChange={changeDraft} onSend={submit} onStop={stop} busy={busy}
-              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={working || (mode === 'offline' && !draft.trimStart().startsWith('/'))} attachments={attachments}
+              canStop={!stopping && (mode === 'demo' || Boolean(turn.current?.session))} disabled={working || restoring || (mode === 'offline' && !draft.trimStart().startsWith('/'))} attachments={attachments}
               agentMode={agentMode} onMode={setAgentMode} active={panel === 'chat'}
               onModels={mode === 'live' && !working ? openModels : undefined} activeModel={activeModel}
               allowSession={mode === 'live' && Boolean(session)}
               allowRuntime={mode === 'live' && capabilities.includes('runtime_commands')}
-              githubRepo={githubRepository(githubInput)} mentionPaths={mentionPaths}
+              githubRepo={github.repo ?? (!githubSupported ? githubRepository(githubInput) : undefined)}
+              githubRepos={github.repos} hostCommands={hostCommands} mentionPaths={mentionPaths}
               onRemove={uri => setAttachments(items => items.filter(item => item.uri !== uri))}
               onPick={addAttachment} reduceMotion={reduceMotion} />
             {mode === 'live' && fullApprove && <Text style={styles.approveOn}>Full approve aktif</Text>}
@@ -890,11 +1083,19 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
           exiting={reduceMotion ? undefined : FadeOut.duration(100).reduceMotion(ReduceMotion.System)}>
           {panel === 'models' ?
           <ScrollView contentContainerStyle={styles.form}>
-            <Text style={ui.muted}>Model yang tersedia untuk sesi ini.</Text>
+            <TextInput accessibilityLabel="Cari model atau provider" value={modelSearch} onChangeText={setModelSearch}
+              style={styles.field} placeholder="Cari model atau provider" placeholderTextColor={colors.secondary} />
             {working ? <Text style={ui.muted}>Memuat model…</Text> :
-              models.length === 0 ? <Text style={ui.muted}>Tidak ada model yang dilaporkan jcode.</Text> :
-              <View style={styles.settingsCard}>{models.map(model => <MenuRow key={model}
-                icon="model" label={model} selected={model === activeModel} onPress={() => selectModel(model)} />)}</View>}
+              modelRows.length === 0 ? <Text style={ui.muted}>Tidak ada model yang cocok.</Text> :
+              modelProviders.map(provider => <View key={provider} style={styles.settingsCard}>
+                <Text style={styles.fieldLabel}>{provider || 'Provider belum dilaporkan'}</Text>
+                {modelRows.filter(item => item.provider === provider).map(item => (
+                  <MenuRow key={`${item.model}:${item.method}`} icon="model" label={item.model}
+                    detail={[item.method, item.available ? '' : 'Tidak tersedia'].filter(Boolean).join(' · ')}
+                    selected={item.model === activeModel && (!activeProvider || activeProvider === provider)}
+                    disabled={!item.available} onPress={() => selectModel(item.model)} />
+                ))}
+              </View>)}
           </ScrollView> : panel === 'artifacts' ?
           <ScrollView contentContainerStyle={styles.form}>
             {activeArtifact ? <>
@@ -921,12 +1122,20 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
             </View>
             <Text style={styles.fieldLabel}>Konteks GitHub</Text>
             <View style={styles.settingsCard}>
-              <TextInput accessibilityLabel="Repo GitHub untuk mention" autoCapitalize="none" autoCorrect={false}
-                style={styles.field} value={githubInput} onChangeText={setGithubInput}
-                placeholder="owner/repo atau URL GitHub" placeholderTextColor={colors.secondary} />
-              <Text style={ui.muted}>{githubInput && !githubRepository(githubInput)
-                ? 'Masukkan nama repo dalam format owner/repo.'
-                : 'Repo ini muncul di menu @ sebagai link untuk agent.'}</Text>
+              {!githubSupported ? <Text style={ui.muted}>Perbarui bridge untuk sinkronisasi GitHub otomatis.</Text> : <>
+                <Text style={ui.muted}>Repo sesi: {github.repo || 'Belum terdeteksi'}</Text>
+                <Text style={ui.muted}>{github.account ? `Akun host: ${github.account}` : 'GitHub CLI belum login di host'}</Text>
+                {github.unavailable && <Text style={ui.muted}>Daftar repo belum bisa dibaca.</Text>}
+                {github.repos.map(repo => <Text key={repo} style={ui.muted}>{repo}</Text>)}
+                {github.hasMore && <Action label="Repo lainnya" onPress={() => setGithubPage(page => page + 1)} />}
+                <Action label="Muat ulang GitHub" onPress={() => {
+                  setGithubPage(1);
+                  request('mobile_github_context', {session_id: sessionId, page: 1}).then(reply => {
+                    setGithub({repo: reply.repo || undefined, account: reply.account || undefined,
+                      repos: reply.repos ?? [], hasMore: reply.has_more === true, unavailable: reply.unavailable});
+                  }).catch(showError);
+                }} />
+              </>}
             </View>
             <Text style={styles.fieldLabel}>Preferensi</Text>
             <View style={styles.settingsCard}>
@@ -938,7 +1147,7 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
                   {text: fullApprove ? 'Matikan' : 'Aktifkan', onPress: () => setFullApprove(value => !value)},
                 ])} />
             </View>
-            <Text style={styles.fieldLabel}>Aplikasi · 0.3.7</Text>
+            <Text style={styles.fieldLabel}>Aplikasi · 0.3.8</Text>
             <View style={styles.settingsCard}>
               <Action label="Cek pembaruan" icon="update" onPress={checkUpdate} disabled={updateBusy} />
               {!!updateStatus && <Text accessibilityLiveRegion="polite" style={ui.muted}>{updateStatus}</Text>}
@@ -947,6 +1156,8 @@ ${JSON.stringify(reply.state ?? {}, null, 2)}
           </ScrollView> : panel === 'pairing' ?
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
             <Text style={styles.formTitle}>Relay jcode</Text>
+            {mode === 'live' && (!catalogSupported || !githubSupported) &&
+              <Text style={ui.muted}>Perbarui bridge untuk menyinkronkan GitHub dan katalog CLI.</Text>}
             {mode === 'live' && !!server && <Text style={ui.muted}>{server}</Text>}
             <Text style={ui.muted}>Gunakan alamat relay di jaringan privat, misalnya Tailscale atau WireGuard.</Text>
             <View style={styles.settingsCard}>

@@ -1,3 +1,4 @@
+import type {HostCommand} from './composer-context';
 import {NativeEventEmitter, NativeModules} from 'react-native';
 
 type Fields = Record<string, unknown>;
@@ -7,18 +8,28 @@ export type Frame = {
   reply_to?: number;
   session_id?: string;
   capabilities?: string[];
+  commands?: HostCommand[];
+  repo?: string | null;
+  account?: string | null;
+  repos?: string[];
+  has_more?: boolean;
+  unavailable?: boolean;
   current?: string;
   model?: string;
   models?: string[];
   paths?: string[];
   message?: string;
+  code?: string;
+  status?: string;
+  provider?: string;
+  routes?: {model: string; provider: string; api_method: string; available: boolean}[];
   title?: string;
   display_title?: string;
   tools?: {name?: string}[];
   state?: unknown;
   sessions?: Session[];
   session?: Session;
-  messages?: {role: string; content: string}[];
+  messages?: {role: string; content: string; tool?: {id: string; name: string}}[];
   text?: string;
   description?: string;
   name?: string;

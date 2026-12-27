@@ -2,7 +2,8 @@ import React, {useEffect, useState} from 'react';
 import {BackHandler, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Activity, Archive, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight,
   CircleAlert, ClipboardList, Copy, Cpu, ShieldCheck, Download, Github, Play, Wifi, Zap, FileText, Image as ImageIcon, Menu, Plus, Settings, Square, Terminal, X} from './chat-icons';
-import {commandSuggestions, insertMention, mentionSuffix} from './composer-context';
+import {discoveredCommands, insertMention, mentionSuffix} from './composer-context';
+import type {HostCommand} from './composer-context';
 import {copyText} from './relay';
 import Markdown from 'react-native-markdown-display';
 import Animated, {FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming} from 'react-native-reanimated';
@@ -204,12 +205,12 @@ export function ToolActivity({messages, reduceMotion}: {messages: Message[]; red
   );
 }
 
-export function MenuRow({icon, label, detail, selected, onPress}: {
-  icon: keyof typeof icons; label: string; detail?: string; selected?: boolean; onPress: () => void;
+export function MenuRow({icon, label, detail, selected, disabled, onPress}: {
+  icon: keyof typeof icons; label: string; detail?: string; selected?: boolean; disabled?: boolean; onPress: () => void;
 }) {
   const Glyph = icons[icon];
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{selected}} onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityState={{selected, disabled}} disabled={disabled} onPress={onPress}
       style={({pressed}) => [styles.menuRow, pressed && styles.menuPressed]}>
       <View style={[styles.menuGlyph, selected && styles.menuGlyphSelected]}>
         <Glyph size={19} color={selected ? colors.accent : colors.secondary} />
@@ -223,12 +224,12 @@ export function MenuRow({icon, label, detail, selected, onPress}: {
   );
 }
 
-export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, onModels, activeModel, githubRepo, mentionPaths = [], allowSession = false, allowRuntime = false, active = true, reduceMotion = false}: {
+export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, canStop, attachments = [], onPick, onRemove, agentMode, onMode, onModels, activeModel, githubRepo, githubRepos = [], hostCommands = [], mentionPaths = [], allowSession = false, allowRuntime = false, active = true, reduceMotion = false}: {
   draft: string; onChange: (value: string) => void; onSend: () => void; onStop: () => void;
   busy: boolean; disabled: boolean; canStop: boolean; attachments?: DraftAttachment[];
   onPick?: (kind: 'photo' | 'file') => void; onRemove?: (uri: string) => void;
   agentMode?: 'plan' | 'execute'; onMode?: (mode: 'plan' | 'execute') => void;
-  onModels?: () => void; activeModel?: string; githubRepo?: string; mentionPaths?: string[];
+  onModels?: () => void; activeModel?: string; githubRepo?: string; githubRepos?: string[]; hostCommands?: HostCommand[]; mentionPaths?: string[];
   allowSession?: boolean; allowRuntime?: boolean; active?: boolean; reduceMotion?: boolean;
 }) {
   const [menu, setMenu] = useState<'attachment' | 'mode'>();
@@ -240,10 +241,10 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
     : undefined;
   const shownMenu = menu ?? suggestions;
   const commands = slash === undefined ? [] :
-    commandSuggestions(slash).filter(command => command.group === 'local' || (command.group === 'session' ? allowSession : allowRuntime));
-  const showGithub = mention !== undefined && githubRepo &&
-    (`github ${githubRepo}`.toLowerCase().includes(mention.toLowerCase()) ||
-      githubRepo.toLowerCase().includes(mention.toLowerCase()));
+    discoveredCommands(slash, hostCommands, allowSession, allowRuntime);
+  const repos = mention === undefined ? [] :
+    [...new Set([githubRepo, ...githubRepos])].filter((repo): repo is string =>
+      Boolean(repo && `github ${repo}`.toLowerCase().includes(mention.toLowerCase()))).slice(0, 8);
 
   useEffect(() => {
     if (!active || busy) setMenu(undefined);
@@ -281,25 +282,26 @@ export function PromptInput({draft, onChange, onSend, onStop, busy, disabled, ca
             <MenuRow label="Execute" icon="execute" detail="Kerjakan tugas dengan aturan izin sesi"
               selected={agentMode === 'execute'} onPress={() => {setMenu(undefined); onMode?.('execute');}} />
           </> : shownMenu === 'commands' ? (
-            commands.length ? (['local', 'session', 'runtime'] as const).map(group => {
+            commands.length ? (['local', 'session', 'runtime', 'terminal'] as const).map(group => {
               const items = commands.filter(command => command.group === group);
               if (items.length === 0) return null;
               return <View key={group}>
-                <Text style={styles.menuSection}>{group === 'local' ? 'Navigasi' : group === 'session' ? 'Sesi' : 'Runtime'}</Text>
+                <Text style={styles.menuSection}>{group === 'local' ? 'Navigasi' : group === 'session' ? 'Sesi' : group === 'runtime' ? 'Jcode' : 'Terminal'}</Text>
                 {items.map(command => (
                   <MenuRow key={command.name} label={`/${command.name}`} icon="command"
-                    detail={`${'argument' in command ? `${command.argument} · ` : ''}${command.label}`}
+                    detail={`${command.group === 'terminal' ? 'Buka di terminal · ' : ''}${command.argument ? `${command.argument} · ` : ''}${command.label}`}
                     onPress={() => {const value = `/${command.name} `; setDismissedDraft(value); onChange(value);}} />
                 ))}
               </View>;
             }) : <Text style={styles.menuHint}>Perintah tidak ditemukan.</Text>
           ) : <>
-            {showGithub && <MenuRow icon="github" label={githubRepo} detail="Referensi repo GitHub"
-              onPress={() => onChange(insertMention(draft, `https://github.com/${githubRepo}`))} />}
+            {repos.map(repo => <MenuRow key={repo} icon="github" label={repo}
+              detail={repo === githubRepo ? 'Repo sesi' : 'Repo akun GitHub'}
+              onPress={() => onChange(insertMention(draft, `https://github.com/${repo}`))} />)}
             {mentionPaths.map(path => <MenuRow key={path} icon="file" label={path} detail="File sesi"
               onPress={() => onChange(insertMention(draft, `\`${path}\``))} />)}
-            {!showGithub && !mentionPaths.length &&
-              <Text style={styles.menuHint}>Ketik nama file sesi, atau tambahkan repo GitHub di Pengaturan.</Text>}
+            {!repos.length && !mentionPaths.length &&
+              <Text style={styles.menuHint}>Ketik nama file sesi atau repo GitHub.</Text>}
           </>}
         </ScrollView>
       </Animated.View>}

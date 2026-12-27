@@ -80,3 +80,36 @@ export function githubRepository(value: string) {
   const repo = value.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\.git$/, '').replace(/\/$/, '');
   return /^[a-z\d][a-z\d-]*\/[a-z\d_.-]+$/i.test(repo) ? repo : undefined;
 }
+
+export type HostCommand = {name: string; help: string; alias?: string};
+export type CommandSuggestion = {name: string; label: string; group: 'local' | 'session' | 'runtime' | 'terminal'; argument?: string};
+
+export function discoveredCommands(query: string, host: HostCommand[], allowSession: boolean,
+  allowRuntime: boolean): CommandSuggestion[] {
+  const needle = query.toLowerCase();
+  const local = allCommands.filter(item => item.group === 'local' || (allowSession && item.group === 'session'));
+  const commands = new Map<string, CommandSuggestion>();
+  for (const item of host) {
+    const name = item.name.replace(/^\//, '');
+    const target = item.alias?.replace(/^\//, '') ?? name;
+    const known = allCommands.find(command => command.name === target);
+    const usable = known && (known.group === 'local' || (known.group === 'session' ? allowSession : allowRuntime));
+    commands.set(name, {name, label: item.help, group: usable ? known.group : 'terminal',
+      argument: known && 'argument' in known ? known.argument : undefined});
+  }
+  for (const item of local) {
+    if (!commands.has(item.name)) commands.set(item.name, item);
+  }
+  if (!host.length && allowRuntime) {
+    for (const item of allCommands.filter(command => command.group === 'runtime')) commands.set(item.name, item);
+  }
+  return [...commands.values()].filter(item => item.name.toLowerCase().includes(needle)
+    || item.label.toLowerCase().includes(needle));
+}
+
+export function resolveHostCommand(draft: string, host: HostCommand[]) {
+  const [name] = draft.trim().split(/\s+/);
+  const entry = host.find(item => item.name === name);
+  const expanded = entry?.alias ? entry.alias + draft.trim().slice(name.length) : draft;
+  return {entry, ...parseSlashCommand(expanded)};
+}

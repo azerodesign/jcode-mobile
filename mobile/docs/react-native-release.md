@@ -1,13 +1,7 @@
-## jcode-mobile v0.3.7
+## jcode-mobile v0.3.8
 
-- Simpan beberapa profil relay, termasuk alamat, port, nama, preferensi
-  sambung otomatis, dan token terenkripsi. Profil bisa disimpan sebelum
-  koneksi berhasil. Konfigurasi dari versi sebelumnya dimigrasikan.
-- Kartu approval punya ringkasan, hitungan perubahan, dan tombol Lihat diff.
-  Blok kode menampilkan bahasa jika tersedia dan bisa disalin.
-- Palet / dikelompokkan menjadi Navigasi, Sesi, dan Runtime. Tambahan:
-  rename, bookmark, unbookmark, fork, archive, compact, tools, dan todo.
-  Perintah yang mengubah sesi meminta konfirmasi.
+- Sesi terakhir dan draf disimpan per profil relay. Setelah Android menutup proses aplikasi atau koneksi putus, aplikasi mencoba menyambung ulang dan memuat riwayat sesi.
+- Pemilih model menampilkan provider dan rute yang dilaporkan host serta menyediakan pencarian.
+- Menu `@` memuat repo workspace dan daftar repo akun GitHub yang aktif pada host. Menu `/` memuat katalog jcode dan menandai perintah yang perlu terminal.
 
-Gunakan **Pengaturan → Cek pembaruan** untuk memasang versi baru. Pengujian
-alur perangkat dan relay asli tetap perlu dilakukan di Android.
+Sinkronisasi GitHub dan katalog CLI memerlukan [bridge penemuan di host](https://github.com/azerodesign/jcode-mobile/blob/v0.3.8/docs/TAILSCALE.md#sinkronisasi-github-dan-katalog-cli). Gunakan **Pengaturan → Cek pembaruan** untuk memasang APK.
